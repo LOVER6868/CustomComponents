@@ -28,6 +28,7 @@
 #include "pick3/SelectionExecutionScope.hpp"
 #include "zones/DiscardProvenanceSystem.hpp"
 #include "triggers/DiscardOutsidePlayTrigger.hpp"
+#include "triggers/EnteredDiscardPileFromPlayTrigger.hpp"
 #include "triggers/CustomTrigger.hpp"
 #include "triggers/FireTriggerEffectDescriptor.hpp"
 #include "triggers/FireCustomTriggerEffectDescriptor.hpp"
@@ -430,6 +431,7 @@ namespace CustomComponents::Systems::CustomTriggerSystem {
             {"ReturnedFromDiscardPileTrigger", "MarkerComponent"},
             {"PickFromThreeTrigger", "MarkerComponent"},
             {"DiscardOutsidePlayTrigger", "MarkerComponent"},
+            {"EnteredDiscardPileFromPlayTrigger", "MarkerComponent"},
             {"CustomTrigger", "MarkerComponent"},
             {"FireTriggerEffectDescriptor", "ReturnToHandFromPlayEffectDescriptor"},
             {"FireCustomTriggerEffectDescriptor", "ReturnToHandFromPlayEffectDescriptor"}

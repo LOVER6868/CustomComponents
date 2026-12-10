@@ -1,4 +1,9 @@
 #include "diagnostics/DiagnosticLogging.hpp"
+#if defined(CUSTOMCOMPONENTS_TRANSFORM_TRACE) && CUSTOMCOMPONENTS_TRANSFORM_TRACE
+#include <atomic>
+#include <cstdio>
+#endif
+
     // Opening-hand / ordinary draw traffic establishes which deck belongs to a
     // hand/player. This is read-only bookkeeping copied from the proven Tutor module.
     static void ProcessDrawHook(
@@ -51,6 +56,56 @@
         }
     }
 
+#if defined(CUSTOMCOMPONENTS_TRANSFORM_TRACE) && CUSTOMCOMPONENTS_TRANSFORM_TRACE
+    static int TraceTransformPick(Obj* finder, Obj* cards, const void* method) {
+        using Engine::SubsetSelection::current;
+        auto* effect = current && current->finder == finder ? current->effect : nullptr;
+        const auto effectType = TypeName(effect);
+        if ((effectType != "TransformIntoCardFromSubsetEffect" && effectType != "DrawCardFromSubsetEffect" &&
+             effectType != "CreateCardFromSubsetEffect") || TypeName(cards) != "List`1")
+            return originalPickRandomGuid(finder, cards, method);
+
+        static std::atomic<unsigned> draws{0};
+        const unsigned draw = draws.fetch_add(1, std::memory_order_relaxed);
+        if (draw >= 8) return originalPickRandomGuid(finder, cards, method);
+        static auto rngField = BNM::Class("PvZCards.Core.Systems.Utilities", "CardFromSubsetFinder")
+            .GetField("<Rng>k__BackingField").cast<Obj*>();
+        static auto countField = BNM::Class("PvZCards.Core.Utilities", "MtRandom")
+            .GetField("CallCount").cast<std::uint64_t>();
+        static auto seedField = BNM::Class("PvZCards.Core.Utilities", "MtRandom")
+            .GetField("SeedValue").cast<std::uint64_t>();
+        static auto effectClass = BNM::Class("PvZCards.Engine", "Effect");
+        static auto effectId = effectClass.GetField("EffectEntityId").cast<int>();
+        static auto sourceId = effectClass.GetField("SourceId").cast<int>();
+        static auto targetId = effectClass.GetField("TargetId").cast<int>();
+        auto* rng = rngField.IsValid() ? rngField[finder].Get() : nullptr;
+        if (!rng || !countField.IsValid() || !seedField.IsValid() || !effectId.IsValid() ||
+            !sourceId.IsValid() || !targetId.IsValid()) {
+            LOG_INFO("CustomComponents/TransformPick: draw=%u metadata-unavailable", draw);
+            return originalPickRandomGuid(finder, cards, method);
+        }
+        const auto before = countField[rng].Get();
+        const auto seed = seedField[rng].Get();
+        auto* list = reinterpret_cast<MonoList<Obj*>*>(cards);
+        const int count = list->size;
+        const int limit = list->items && count >= 0 && count <= int(list->items->capacity)
+            ? std::min(count, 256) : 0;
+        char guids[3072]{};
+        std::size_t used = 0;
+        for (int i = 0; i < limit; ++i) {
+            auto* candidate = list->items->m_Items[i];
+            const int guid = candidate ? GuidOf(candidate) : -1;
+            used += static_cast<std::size_t>(std::snprintf(guids + used, sizeof(guids) - used, "%s%d", i ? "," : "", guid));
+        }
+        const int result = originalPickRandomGuid(finder, cards, method);
+        LOG_INFO("CustomComponents/TransformPick: draw=%u type=%s effect=%d source=%d target=%d seed=%llu before=%llu after=%llu result=%d count=%d logged=%d guids=%s",
+            draw, effectType.c_str(), effectId[effect].Get(), sourceId[effect].Get(), targetId[effect].Get(),
+            static_cast<unsigned long long>(seed), static_cast<unsigned long long>(before),
+            static_cast<unsigned long long>(countField[rng].Get()), result, count, limit, guids);
+        return result;
+    }
+#endif
+
     // CardFromSubsetFinder still owns all subset semantics. We only change its
     // final choice while one of OUR child effects is being processed.
     static int PickRandomGuidHook(
@@ -58,8 +113,13 @@
         Obj* cards,
         const void* method
     ) {
-        if (!currentPluck || !currentPluck->active)
-            return Engine::SubsetSelection::PickDatabase(static_cast<Obj*>(self),cards,method,originalPickRandomGuid,GuidOf);
+        if (!currentPluck || !currentPluck->active) {
+#if defined(CUSTOMCOMPONENTS_TRANSFORM_TRACE) && CUSTOMCOMPONENTS_TRANSFORM_TRACE
+            return Engine::SubsetSelection::PickDatabase(static_cast<Obj*>(self), cards, method, TraceTransformPick, GuidOf);
+#else
+            return Engine::SubsetSelection::PickDatabase(static_cast<Obj*>(self), cards, method, originalPickRandomGuid, GuidOf);
+#endif
+        }
 
         currentPluck->pickerCalled = true;
 

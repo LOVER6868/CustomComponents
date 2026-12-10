@@ -40,6 +40,16 @@ namespace CustomComponents::Systems::ComponentSupport {
     ) {
         const std::string text = typeString ? typeString->str() : std::string{};
 
+        // Older authored data used the Components namespace for this stock effect.
+        constexpr std::string_view oldGrant =
+            "PvZCards.Engine.Components.GrantTriggeredAbilityEffectDescriptor";
+        if (text == oldGrant || (text.starts_with(oldGrant) &&
+            std::string_view(text).substr(oldGrant.size()).starts_with(", EngineLib"))) {
+            const auto canonical = "PvZCards.Engine.Effects.GrantTriggeredAbilityEffectDescriptor" +
+                text.substr(oldGrant.size());
+            return originalGetTypeFromTypeString(BNM::CreateMonoString(canonical), method);
+        }
+
         // Queries must still be intercepted before the stock resolver. Keep one
         // useful log only when a custom query was actually handled.
         auto queryResolution =

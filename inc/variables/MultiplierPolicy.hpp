@@ -55,7 +55,7 @@ inline constexpr bool ValidSelection(OwnerMode owner, Aggregation aggregation,
         case OwnerMode::Query:
             return hasQuery;
         case OwnerMode::Default:
-            return true;
+            return hasQuery || aggregation == Aggregation::Single;
         case OwnerMode::Invalid:
             return false;
     }
@@ -67,6 +67,12 @@ inline constexpr bool ValidOwnerCount(Aggregation aggregation, std::size_t count
            (aggregation != Aggregation::Single || count == 1);
 }
 
+// An actual empty query has a neutral numeric result. Invalid selection,
+// query failure and a missing single owner remain undefined.
+inline constexpr std::optional<int> EmptyQueryResult(Aggregation mode){
+    return mode==Aggregation::Sum || mode==Aggregation::Min || mode==Aggregation::Max
+        ?std::optional<int>(0):std::nullopt;
+}
 struct Accumulator {
     Aggregation mode;
     std::int64_t value = 0;

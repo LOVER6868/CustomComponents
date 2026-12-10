@@ -18,7 +18,7 @@ struct SwapPayload {Placement firstBefore,firstAfter,secondBefore,secondAfter;in
 struct DiscardPayload {int card=-1,owner=-1,hand=-1,pile=-1;bool concealed=false;};
 struct TransferPayload {int card=-1,from=-1,to=-1,oldIndex=-1,newIndex=-1;int owner=-1,guid=-1,order=-1;bool created=false,stockRecorded=false,faceDown=false,teamup=false,aquatic=false;};
 struct VariablePayload {int card=-1;bool timed=false;std::string before,after;};
-struct LevelPayload {int card=-1,oldEntry=-1,newEntry=-1,oldValue=0,newValue=0,cost=0,attack=0,health=0;};
+struct LevelPayload {int card=-1,oldEntry=-1,newEntry=-1,oldValue=0,newValue=0,cost=0,attack=0,health=0,absoluteCost=-1;};
 enum class SelectionPhase:std::uint8_t {Requested,Options,Accepted,Rejected,Presented,Dismissed,Cancelled};
 struct SelectionPayload {int effect=-1,group=-1,owner=-1;SelectionPhase phase=SelectionPhase::Requested;std::vector<int> entities,guids,chosen;std::vector<std::optional<int>> costs,attacks,maxHealths,damages;};
 struct MetadataPayload {int card=-1;std::string field,before,after;};

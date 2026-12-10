@@ -6,8 +6,11 @@
 #include <BNM/Method.hpp>
 
 #include "abilities/Charge.hpp"
+#include "queries/LaneQueries.hpp"
+#include "core/Performance.hpp"
+#include "core/MetadataBinding.hpp"
 #include "core/CustomComponentRegistry.hpp"
-#include "abilities/GrantableAbilityRuntime.hpp"
+#include "abilities/GrantHistory.hpp"
 #include "log.h"
 
 namespace CustomComponents::Systems {
@@ -19,6 +22,7 @@ namespace CustomComponents::Systems {
         inline ProcessBlockableDamageFn originalProcessBlockableDamage = nullptr;
         inline GetChargeAmountFn originalGetChargeAmount = nullptr;
 
+
         inline BNM::Field<int> sourceId;
         inline BNM::Field<int> targetId;
         inline BNM::Field<int> laneId;
@@ -29,7 +33,7 @@ namespace CustomComponents::Systems {
         inline BNM::Method<void*> entityGetComponent;
         inline BNM::MonoType* monoType = nullptr;
 
-        // Team-Up uses the highest active Charge counter total among allied fighters in the lane.
+        // Team-Up uses the highest active signed Charge total among allied fighters in the lane.
         inline BNM::MonoType* ownerMonoType = nullptr;
         inline BNM::Field<int> ownerIdField;
         inline BNM::MonoType* laneMonoType = nullptr;
@@ -38,40 +42,11 @@ namespace CustomComponents::Systems {
         // Scoped to the current blockable-damage call.
         inline thread_local bool activeCharge = false;
         inline thread_local int activeChargeAmount = 0;
-
-        inline bool TryGetChargeAmount(
-            void* blockingSystem,
-            void* effect,
-            int& outAmount
-        ) {
-            outAmount = 0;
-
-            if (!blockingSystem || !effect || !monoType)
-                return false;
-
-            void* model = entityModel[blockingSystem].Get();
-            if (!model)
-                return false;
-
-            const int source = sourceId[effect].Get();
-            void* sourceEntity = getEntityById[model](source);
-            if (!sourceEntity)
-                return false;
-
-            if (!entityHasComponent[sourceEntity](monoType))
-                return false;
-
-            void* charge = entityGetComponent[sourceEntity](monoType);
-            if (!charge || !GrantableAbilityRuntime::Active(charge))
-                return false;
-
-            outAmount = GrantableAbilityRuntime::SumValues(charge);
-
-
-            return true;
+        inline void(*originalRecordCharge)(void*,int,int,int,const void*)=nullptr;
+        inline void RecordCharge(void* self,int meter,int player,int amount,const void* method){
+            if(activeCharge && !Core::Performance::aiDepth)LOG_INFO("CustomComponents/Charge/RECORD: player=%d meter=%d amount=%d",player,meter,amount);
+            originalRecordCharge(self,meter,player,amount,method);
         }
-
-        inline void* GetChargeComponent(void* entity);
 
         inline bool TryGetTeamUpChargeAmount(
             void* blockingSystem,
@@ -86,43 +61,43 @@ namespace CustomComponents::Systems {
                 return false;
             }
 
-            void* model = entityModel[blockingSystem].Get();
+            void* model = Core::Metadata::Bind(entityModel,blockingSystem).Get();
             if (!model) return false;
 
-            const int source = sourceId[effect].Get();
-            const int effectLaneId = laneId[effect].Get();
-            if (source < 0 || effectLaneId < 0) return false;
+            const int source = Core::Metadata::Bind(sourceId,effect).Get();
+            if (source < 0) return false;
 
-            void* sourceEntity = getEntityById[model](source);
+            void* sourceEntity = Engine::EntityAccess::Find(static_cast<BNM::IL2CPP::Il2CppObject*>(model),source);
             if (!sourceEntity) return false;
 
             // The attacking fighter must have Charge before Team-Up can extend it.
-            void* sourceCharge = GetChargeComponent(sourceEntity);
-            if (!sourceCharge || !GrantableAbilityRuntime::Active(sourceCharge)) return false;
+            int bestAmount = 0;
+            if (!Abilities::ChargeValues::Read(sourceEntity,bestAmount)) return false;
 
-            int bestAmount = GrantableAbilityRuntime::SumValues(sourceCharge);
-
-            void* owner = entityGetComponent[sourceEntity](ownerMonoType);
+            void* owner = Core::Metadata::Bind(entityGetComponent,sourceEntity)(ownerMonoType);
             if (!owner) {
                 outAmount = bestAmount;
                 return true;
             }
-            const int ownerId = ownerIdField[owner].Get();
+            const int ownerId = Core::Metadata::Bind(ownerIdField,owner).Get();
 
-            // DamageEffect.LaneId is the lane entity id.
-            void* laneEntity = getEntityById[model](effectLaneId);
+            // Team-Up belongs to the source's actual lane, not the lane hit.
+            // A multi-lane attack must not borrow another lane's Charge.
+            void* laneEntity = Queries::LaneTopology::LaneEntity(
+                static_cast<BNM::IL2CPP::Il2CppObject*>(model),
+                static_cast<BNM::IL2CPP::Il2CppObject*>(sourceEntity));
             if (!laneEntity) {
                 outAmount = bestAmount;
                 return true;
             }
 
-            void* lane = entityGetComponent[laneEntity](laneMonoType);
+            void* lane = Core::Metadata::Bind(entityGetComponent,laneEntity)(laneMonoType);
             if (!lane) {
                 outAmount = bestAmount;
                 return true;
             }
 
-            void* fighters = getFightersForPlayer[lane](ownerId);
+            void* fighters = Core::Metadata::Bind(getFightersForPlayer,lane)(ownerId);
             if (!fighters) {
                 outAmount = bestAmount;
                 return true;
@@ -145,13 +120,11 @@ namespace CustomComponents::Systems {
                 const int fighterId = getItem[fighters](i);
                 if (fighterId == source) continue;
 
-                void* fighterEntity = getEntityById[model](fighterId);
+                void* fighterEntity = Engine::EntityAccess::Find(static_cast<BNM::IL2CPP::Il2CppObject*>(model),fighterId);
                 if (!fighterEntity) continue;
 
-                void* fighterCharge = GetChargeComponent(fighterEntity);
-                if (!fighterCharge || !GrantableAbilityRuntime::Active(fighterCharge)) continue;
-
-                const int fighterAmount = GrantableAbilityRuntime::SumValues(fighterCharge);
+                int fighterAmount=0;
+                if (!Abilities::ChargeValues::Read(fighterEntity,fighterAmount)) continue;
                 if (fighterAmount > bestAmount) {
                     bestAmount = fighterAmount;
                 }
@@ -181,10 +154,31 @@ namespace CustomComponents::Systems {
                 activeChargeAmount = 0;
             }
 
+            if(!Core::Performance::aiDepth && effect){
+                static std::atomic<unsigned> samples{0};
+                if(samples.fetch_add(1)<100){
+                    auto* model=static_cast<BNM::IL2CPP::Il2CppObject*>(Core::Metadata::Bind(entityModel,self).Get());
+                    const int source=Core::Metadata::Bind(sourceId,effect).Get();
+                    auto* entity=Engine::EntityAccess::Find(model,source);
+                    auto* charge=Abilities::ChargeValues::Get(entity,false);
+                    auto* rows=Abilities::ChargeValues::LegacyRows(charge);
+                    LOG_INFO("CustomComponents/Charge/RESOLVE: source=%d target=%d component=%d legacyRows=%d migrated=%d active=%d amount=%d",source,Core::Metadata::Bind(targetId,effect).Get(),int(charge!=nullptr),rows?rows->size:-1,int(charge && charge->ChargeAmount),int(activeCharge),activeChargeAmount);
+                }
+            }
             originalProcessBlockableDamage(self, effect, targetEntity, method);
 
             activeCharge = previousActive;
             activeChargeAmount = previousAmount;
+        }
+
+        inline int(*originalChargeMeter)(void*,void*,int,const void*)=nullptr;
+        inline int ChargeMeter(void* self,void* blocker,int amount,const void* method){
+            static auto meter=BNM::Class("PvZCards.Engine.Components","SuperBlocker").GetField("MeterValue").cast<int>();
+            const bool trace=activeCharge && !Core::Performance::aiDepth && blocker && meter.IsValid();
+            int before=trace?Core::Metadata::Bind(meter,blocker).Get():0;
+            int result=originalChargeMeter(self,blocker,amount,method);
+            if(trace)LOG_INFO("CustomComponents/Charge/METER: amount=%d before=%d after=%d",amount,before,Core::Metadata::Bind(meter,blocker).Get());
+            return result;
         }
 
         inline int GetChargeAmountHook(void* self, void* blocker, const void* method) {
@@ -195,16 +189,22 @@ namespace CustomComponents::Systems {
             return originalGetChargeAmount(self, blocker, method);
         }
 
-        inline void* GetChargeComponent(void* entity) {
-            if (!entity || !monoType ||
-                !entityHasComponent.IsValid() || !entityGetComponent.IsValid()) {
-                return nullptr;
+        // Native resetter is the common path for bounce, death/reset and
+        // transform cleanup. Preserve its authored counter reset; release all
+        // signed grants and let the surviving authored rows migrate again.
+        using Obj=BNM::IL2CPP::Il2CppObject;
+        inline void(*originalReset)(void*,Obj*,const void*)=nullptr;
+        inline void Reset(void* self,Obj* card,const void* method){
+            const auto* adapter=AbilityRegistry::Find(Abilities::ChargeValues::Id);
+            auto* component=Abilities::ChargeValues::Get(card,false);
+            const auto before=component && adapter?Abilities::GrantHistory::Capture(card,*adapter):std::string{};
+            if(component){
+                auto* instances=static_cast<Obj*>(Core::Metadata::Bind(NumericAbility::instancesField,card).Get());
+                component->ClearNumeric(instances);
             }
-
-            if (!entityHasComponent[entity](monoType))
-                return nullptr;
-
-            return entityGetComponent[entity](monoType);
+            originalReset(self,card,method);
+            if(component && adapter && before!=Abilities::GrantHistory::Capture(card,*adapter))
+                Abilities::GrantHistory::Changed(card,*adapter,before,-1,-1,-1,true);
         }
 
         inline bool RegisterComponent() {
@@ -239,7 +239,8 @@ namespace CustomComponents::Systems {
                 return false;
             }
 
-            return true;
+            if(!Abilities::ChargeValues::Initialize())return false;
+            return Core::Hooks::Install(BNM::Class("PvZCards.Core.Systems.Utilities","GrantableAbilityResetter").GetMethod("Reset",1),Reset,originalReset);
         }
 
         inline bool ResolveEngineApiAndInstallHooks() {
@@ -296,6 +297,10 @@ namespace CustomComponents::Systems {
             );
             CustomComponents::Core::Hooks::Install(getChargeAmount, GetChargeAmountHook, originalGetChargeAmount);
 
+            if(!Core::Hooks::Install(meterClass.GetMethod("ChargeMeter",2),ChargeMeter,originalChargeMeter))LOG_ERR("CustomComponents/Charge: meter tracing unavailable");
+            auto recorder=BNM::Class("PvZCards.Core.Systems.Utilities","BlockRecorder");
+            auto record=recorder.GetMethod("RecordChargeBlockMeter",3);
+            if(record.IsValid())Core::Hooks::Install(record,RecordCharge,originalRecordCharge);
             if (!originalProcessBlockableDamage || !originalGetChargeAmount) {
                 LOG_ERR("CustomComponents/Charge: gameplay hook installation failed");
                 return false;

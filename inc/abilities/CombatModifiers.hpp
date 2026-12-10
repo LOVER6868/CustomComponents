@@ -19,6 +19,8 @@
 #include "engine/EffectLifecycleEvents.hpp"
 #include "core/WeakObjectSettings.hpp"
 #include "engine/MatchAccess.hpp"
+#include "engine/BoardPlacement.hpp"
+#include "core/MetadataBinding.hpp"
 #include "log.h"
 
 namespace CustomComponents::Abilities::CombatModifiers {
@@ -41,13 +43,15 @@ CC_MODIFIER_COMPONENT(NonCombatDamageBuff)
 CC_MODIFIER_COMPONENT(NonCombatTruestrike)
 CC_MODIFIER_COMPONENT(Burn)
 CC_MODIFIER_COMPONENT(BuffMultiplier)
+CC_MODIFIER_COMPONENT(OutgoingBuffMultiplier)
 #undef CC_MODIFIER_COMPONENT
 
 inline constexpr int DamageBuffId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::DamageBuff),
     NonCombatDamageBuffId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::NonCombatDamageBuff),
     NonCombatTruestrikeId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::NonCombatTruestrike),
     BurnId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::Burn),
-    BuffMultiplierId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::BuffMultiplier);
+    BuffMultiplierId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::BuffMultiplier),
+    OutgoingBuffMultiplierId=CustomAbilityIds::ToNative(CustomAbilityIds::Id::OutgoingBuffMultiplier);
 inline Obj* Get(Obj* entity,const char* name,bool create=false){
     auto type=BNM::Class("PvZCards.Engine.Components",name);
     return type.IsValid()?Engine::Match::Component(entity,type.GetMonoType(),create):nullptr;
@@ -57,6 +61,7 @@ inline void* GetNonCombatDamageBuff(void* e,bool c){return Get(static_cast<Obj*>
 inline void* GetNonCombatTruestrike(void* e,bool c){return Get(static_cast<Obj*>(e),"NonCombatTruestrike",c);}
 inline void* GetBurn(void* e,bool c){return Get(static_cast<Obj*>(e),"Burn",c);}
 inline void* GetBuffMultiplier(void* e,bool c){return Get(static_cast<Obj*>(e),"BuffMultiplier",c);}
+inline void* GetOutgoingBuffMultiplier(void* e,bool c){return Get(static_cast<Obj*>(e),"OutgoingBuffMultiplier",c);}
 inline int Amount(Obj* card,const char* name){
     Obj* component=Get(card,name);
     if(!component)return 0;
@@ -73,7 +78,7 @@ inline bool Enabled(Obj* card,const char* name){
 inline void Defaults(Obj* obj,Obj* properties){
     if(!obj || !obj->klass || !obj->klass->name)return;
     const auto name=std::string_view(obj->klass->name);
-    for(const char* known:{"DamageBuff","NonCombatDamageBuff","NonCombatTruestrike","Burn","BuffMultiplier"}) {
+    for(const char* known:{"DamageBuff","NonCombatDamageBuff","NonCombatTruestrike","Burn","BuffMultiplier","OutgoingBuffMultiplier"}) {
         if(name!=known)continue;
         if(!Systems::CustomFieldBridgeSystem::DictionaryValue(properties,"InnateValue")){
             auto field=BNM::Class(obj).GetField("InnateValue").cast<int>();
@@ -84,7 +89,7 @@ inline void Defaults(Obj* obj,Obj* properties){
 }
 inline bool Register(){
     auto base=BNM::Class("PvZCards.Engine.Components","GrantableAbility");
-    for(const char* name:{"DamageBuff","NonCombatDamageBuff","NonCombatTruestrike","Burn","BuffMultiplier"}){
+    for(const char* name:{"DamageBuff","NonCombatDamageBuff","NonCombatTruestrike","Burn","BuffMultiplier","OutgoingBuffMultiplier"}){
         if(!CustomComponentRegistry::Register({name,"PvZCards.Engine.Components","EngineLib.dll","GrantableAbility","PvZCards.Engine.Components","EngineLib.dll"}))return false;
         auto cls=BNM::Class("PvZCards.Engine.Components",name);
         if(!Core::ComponentLifecycle::Patch(cls,base) ||
@@ -184,7 +189,30 @@ inline void MultiplyBuff(const Engine::Events::Effect& context){
     static auto targetId=BNM::Class("PvZCards.Engine","Effect").GetField("TargetId").cast<int>();
     Obj* target=context.model && effect && targetId.IsValid()
         ? Engine::EntityAccess::Find(context.model,targetId[effect].Get()):nullptr;
-    const int extra=target?Amount(target,"BuffMultiplier"):0;
+    // An outgoing grant on a player modifies effects authored by that player's
+    // cards, not buffs received by friendly targets. Prefer the actual owning
+    // card of the effect entity; the runtime SourceId may be the event source.
+    static const auto effectEntityId=BNM::Class("PvZCards.Engine","Effect").GetField("EffectEntityId").cast<int>();
+    static const auto definitionOwner=BNM::Class("PvZCards.Engine.Components","EffectEntity").GetField("SourceId").cast<int>();
+    static const auto runtimeSource=BNM::Class("PvZCards.Engine","Effect").GetField("SourceId").cast<int>();
+    Obj* source=nullptr;
+    if(context.model && effect){
+        Obj* definition=effectEntityId.IsValid()?Engine::EntityAccess::Find(context.model,Core::Metadata::Bind(effectEntityId,effect).Get()):nullptr;
+        Obj* link=definition?Engine::EntityAccess::Component(definition,"EffectEntity"):nullptr;
+        if(link && definitionOwner.IsValid())source=Engine::EntityAccess::Find(context.model,Core::Metadata::Bind(definitionOwner,link).Get());
+        if(!source && runtimeSource.IsValid())source=Engine::EntityAccess::Find(context.model,Core::Metadata::Bind(runtimeSource,effect).Get());
+    }
+    Obj* player=nullptr;
+    if(source){
+        if(Engine::EntityAccess::Component(source,"Player"))player=source;
+        else if(Engine::EntityAccess::Component(source,"Card")){
+            const int owner=Engine::BoardPlacement::Player(context.model,source,nullptr);
+            if(owner>=0)player=Engine::EntityAccess::Find(context.model,owner);
+        }
+    }
+    const int incoming=target?Amount(target,"BuffMultiplier"):0;
+    const int outgoing=player?Amount(player,"OutgoingBuffMultiplier"):0;
+    const int extra=Saturate(std::int64_t(std::max(0,incoming))+std::max(0,outgoing));
     if(extra>0){
         auto type=BNM::Class("PvZCards.Engine.Effects","BuffEffect");
         auto getA=type.GetMethod("get_AttackDelta",0).cast<int>();auto setA=type.GetMethod("set_AttackDelta",1).cast<void>();

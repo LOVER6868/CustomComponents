@@ -99,9 +99,8 @@ inline void Primary(Obj* creator,CombatData combat,Obj* opponents,Obj* builder,c
     if(!Custom(combat.fighter)){originalPrimary(creator,combat,opponents,builder,method);return;}
     static auto modelField=BNM::Class("PvZCards.Core.Systems.Utilities","FighterDamageEffectCreator").GetField("<Entities>k__BackingField").cast<Obj*>();
     static auto index=BNM::Class("PvZCards.Engine.Components","Lane").GetField("CombatOrderIndex").cast<int>();
-    static auto add=BNM::Class("PvZCards.Core.Systems.Utilities","DamageListBuilder").GetMethod("AddDamageEffects",1).cast<void>();
     Obj* model=modelField.IsValid()?Core::Metadata::Bind(modelField,creator).Get():nullptr;
-    if(!model || !index.IsValid() || !add.IsValid())return;
+    if(!model || !index.IsValid()){originalPrimary(creator,combat,opponents,builder,method);return;}
     Obj* only=OnlyActive(combat.fighter);
     const int center=combat.lane?Core::Metadata::Bind(index,combat.lane).Get():-1;
     const auto mask=LaneAttackPolicy::Plan(only!=nullptr,only?Mask(only):0,
@@ -117,8 +116,8 @@ inline void Primary(Obj* creator,CombatData combat,Obj* opponents,Obj* builder,c
     struct Scope {bool old=suppressExpansion;Scope(){suppressExpansion=true;}~Scope(){suppressExpansion=old;}} scope;
     for(auto [order,entity]:lanes){
         auto laneCombat=combat;laneCombat.lane=Engine::EntityAccess::Component(entity,"Lane");laneCombat.laneId=Engine::Match::Id(entity);
-        if(order==center && !only)originalPrimary(creator,laneCombat,opponents,builder,method);
-        else Core::Metadata::Bind(add,builder)(laneCombat);
+        // The public primary path fills OpponentPlayerId for each actual opponent.
+        originalPrimary(creator,laneCombat,opponents,builder,method);
         // Suppress lane expansion predicates only. Native splash generation
         // remains active at each actual attack lane.
         originalSecondary(creator,laneCombat,builder,nullptr);

@@ -3,7 +3,7 @@
   "$data": {
     "GrantableAbilityType": "Charge",
     "Duration": "NextFighter",
-    "AbilityValue": 5,
+    "AbilityValue": 50,
     "ModifyOperation": "Add"
   }
 }

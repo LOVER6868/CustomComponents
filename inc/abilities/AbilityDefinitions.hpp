@@ -27,7 +27,6 @@ namespace CustomComponents::AbilityDefinitions {
     inline BNM::Method<bool> hasComponent;
     inline BNM::Method<void*> getComponent;
     inline BNM::Method<void*> getOrAddComponent;
-    inline BNM::MonoType* chargeType = nullptr;
     inline BNM::MonoType* thrashType = nullptr;
 
     inline void* GetComponent(void* entity, BNM::MonoType* type, bool create) {
@@ -35,10 +34,6 @@ namespace CustomComponents::AbilityDefinitions {
         auto has=hasComponent;auto get=getComponent;auto add=getOrAddComponent;
         if (has[entity](type)) return get[entity](type);
         return create ? add[entity](type) : nullptr;
-    }
-
-    inline void* GetCharge(void* entity, bool create) {
-        return GetComponent(entity, chargeType, create);
     }
 
     inline void* GetThrash(void* entity, bool create) {
@@ -55,16 +50,15 @@ namespace CustomComponents::AbilityDefinitions {
         hasComponent = entity.GetMethod("HasComponent", 1);
         getComponent = entity.GetMethod("GetComponent", 1);
         getOrAddComponent = entity.GetMethod("GetOrAddComponent", 1);
-        chargeType = charge.GetMonoType();
         thrashType = thrash.GetMonoType();
         if (!hasComponent.IsValid() || !getComponent.IsValid() ||
-            !getOrAddComponent.IsValid() || !chargeType || !thrashType) return false;
+            !getOrAddComponent.IsValid() || !thrashType) return false;
 
         if (!Abilities::MarkerGrants::Initialize() || !Abilities::Withering::Initialize() || !Abilities::SelfTeleport::Initialize() || !Abilities::OverhealToHealth::Initialize() || !Abilities::CombatModifiers::Register()) return false;
         if (!AbilityRegistry::Register({Armor, "Armor", AbilityStorage::Numeric,
                 nullptr, Armor::GetValue, ArmorSpecialAbilityType}) ||
-            !AbilityRegistry::Register({Charge, "Charge", AbilityStorage::Grantable,
-                GetCharge, nullptr}) ||
+            !AbilityRegistry::Register({Charge, "Charge", AbilityStorage::Numeric,
+                nullptr, Abilities::ChargeValues::GetValue, -1, nullptr, Abilities::ChargeValues::Active}) ||
             !AbilityRegistry::Register({Thrash, "Thrash", AbilityStorage::Grantable,
                 GetThrash, nullptr}) ||
             !AbilityRegistry::Register({Abilities::CustomAbilityIds::ToNative(Abilities::CustomAbilityIds::Id::Withering),"Withering",AbilityStorage::Grantable,Abilities::Withering::Get,nullptr}) ||
@@ -76,7 +70,8 @@ namespace CustomComponents::AbilityDefinitions {
             !AbilityRegistry::Register({Abilities::CombatModifiers::NonCombatDamageBuffId,"NonCombatDamageBuff",AbilityStorage::Grantable,Abilities::CombatModifiers::GetNonCombatDamageBuff,nullptr}) ||
             !AbilityRegistry::Register({Abilities::CombatModifiers::NonCombatTruestrikeId,"NonCombatTruestrike",AbilityStorage::Grantable,Abilities::CombatModifiers::GetNonCombatTruestrike,nullptr}) ||
             !AbilityRegistry::Register({Abilities::CombatModifiers::BurnId,"Burn",AbilityStorage::Grantable,Abilities::CombatModifiers::GetBurn,nullptr}) ||
-            !AbilityRegistry::Register({Abilities::CombatModifiers::BuffMultiplierId,"BuffMultiplier",AbilityStorage::Grantable,Abilities::CombatModifiers::GetBuffMultiplier,nullptr})) {
+            !AbilityRegistry::Register({Abilities::CombatModifiers::BuffMultiplierId,"BuffMultiplier",AbilityStorage::Grantable,Abilities::CombatModifiers::GetBuffMultiplier,nullptr}) ||
+            !AbilityRegistry::Register({Abilities::CombatModifiers::OutgoingBuffMultiplierId,"OutgoingBuffMultiplier",AbilityStorage::Grantable,Abilities::CombatModifiers::GetOutgoingBuffMultiplier,nullptr})) {
             LOG_ERR("CustomComponents/Abilities: registry registration failed");
             return false;
         }

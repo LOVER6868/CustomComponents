@@ -9,6 +9,7 @@
 #include "core/NativeConstruction.hpp"
 #include "engine/AbilityConversion.hpp"
 #include "engine/BoardPlacement.hpp"
+#include "engine/CardPoolAccess.hpp"
 #include "engine/EffectGuards.hpp"
 #include "engine/FighterPair.hpp"
 #include "engine/SimulationChanges.hpp"
@@ -23,7 +24,7 @@ inline constexpr const char* DescriptorName="TransformCardIntoExistingCardEffect
 inline constexpr const char* RuntimeName="TransformCardIntoExistingCardEffect";
 struct Descriptor:Obj {
     Obj* SubsetQuery=nullptr; // inherited stock query slot at 0x10
-    bool PluckFailSafe=false,MakeACopy=false,FirePlayTrigger=false;
+    bool PluckFailSafe=false,MakeACopy=false,FirePlayTrigger=false,PluckFromDeck=false,CopyStats=false;
     BNM_CustomClass(Descriptor,
         BNM::CompileTimeClassBuilder("PvZCards.Engine.Components","TransformCardIntoExistingCardEffectDescriptor","EngineLib.dll").Build(),
         BNM::CompileTimeClassBuilder("PvZCards.Engine.Components","TransformIntoCardFromSubsetEffectDescriptor","EngineLib.dll").Build(),{});
@@ -31,18 +32,22 @@ struct Descriptor:Obj {
     BNM_CustomField(PluckFailSafe,BNM::Defaults::Get<bool>(),"PluckFailSafe");
     BNM_CustomField(MakeACopy,BNM::Defaults::Get<bool>(),"MakeACopy");
     BNM_CustomField(FirePlayTrigger,BNM::Defaults::Get<bool>(),"FirePlayTrigger");
-    void Construct(){Core::NativeConstruction::Base(this);PluckFailSafe=MakeACopy=FirePlayTrigger=false;}
+    BNM_CustomField(PluckFromDeck,BNM::Defaults::Get<bool>(),"PluckFromDeck");
+    BNM_CustomField(CopyStats,BNM::Defaults::Get<bool>(),"CopyStats");
+    void Construct(){Core::NativeConstruction::Base(this);PluckFailSafe=MakeACopy=FirePlayTrigger=PluckFromDeck=CopyStats=false;}
     void DeepCopyFrom(Obj* source,Obj* instances){
         BNM_CallCustomMethodOrigin(DeepCopyFrom,this,source,instances);
         auto* from=reinterpret_cast<Descriptor*>(source);
         MakeACopy=from && from->MakeACopy;
         FirePlayTrigger=from && from->FirePlayTrigger;
         PluckFailSafe=from && from->PluckFailSafe;
+        PluckFromDeck=from && from->PluckFromDeck;
+        CopyStats=from && from->CopyStats;
 
     }
     void HandleReturnToPool(Obj* instances){
 
-        PluckFailSafe=MakeACopy=FirePlayTrigger=false;
+        PluckFailSafe=MakeACopy=FirePlayTrigger=PluckFromDeck=CopyStats=false;
         BNM_CallCustomMethodOrigin(HandleReturnToPool,this,instances);
     }
     Obj* ToEffect(Obj* instances,Obj*){
@@ -84,6 +89,24 @@ inline int Lane(Obj* card){
     auto* lanes=element && laneIds.IsValid()?laneIds[element].Get():nullptr;
     return Engine::EntityAccess::Valid(lanes) && lanes->size==1?lanes->items->m_Items[0]:-1;
 }
+// Query actual owner deck entries, but copy their base definition without consuming them.
+inline int DeckDefinition(Obj* model,Obj* recipient,Obj* ability,Obj* query,int lane){
+    auto* pool=Engine::EntityAccess::Component(Engine::CardPoolAccess::Get(model,Engine::BoardPlacement::Owner(recipient),false),"OrderedCardPool");
+    auto entries=BNM::Class("PvZCards.Engine.Components","OrderedCardPool").GetField("Entries").cast<Engine::EntityAccess::List*>();
+    auto guid=BNM::Class("PvZCards.Engine.Components.Data","CardPoolEntry").GetField("Guid").cast<int>();
+    auto* list=pool && entries.IsValid()?entries[pool].Get():nullptr;
+    auto context=Engine::BoardPlacement::Context(model,ability,Engine::Match::Id(recipient));
+    if(!Engine::EntityAccess::Valid(list)||!guid.IsValid()||!context)return -1;
+    Engine::PlacementQueryContext::Scope scope({model,ability});
+    const bool water=Engine::EntityAccess::Component(Engine::EntityAccess::Find(model,lane),"WaterTerrain")!=nullptr;
+    std::vector<int> candidates;
+    for(int i=0;i<list->size;++i){auto* entry=list->items->m_Items[i];if(!entry)continue;int id=guid[entry].Get();auto* definition=Engine::BoardPlacement::Definition(id,ability);if(!definition || !Engine::CardTypes::Fighter(definition))continue;
+        if(water&&!Engine::BoardPlacement::Active(definition,"Aquatic"))continue;
+        bool matches=false;auto error=BNM::TryInvoke([&]{matches=Engine::BoardPlacement::Matches(query,definition,context->Get());});
+        if(!error.IsValid()&&matches)candidates.push_back(id);
+    }
+    const int choice=Engine::Match::Roll(recipient,int(candidates.size()));return choice>=0?candidates[choice]:-1;
+}
 inline bool Execute(Obj* model,Obj* effect){
     static const auto base=BNM::Class("PvZCards.Engine","Effect");
     static auto target=base.GetField("TargetId").cast<int>();
@@ -118,6 +141,12 @@ inline bool Execute(Obj* model,Obj* effect){
     auto* donor=Engine::EntityAccess::Find(model,donorId);
     const bool legalDonor=Engine::FighterPair::Legal(model,targetId,donorId) && Lane(donor)>=0;
     int guid=legalDonor?Engine::BoardPlacement::Guid(donor):-1;
+    if(guid<0 && options->PluckFromDeck && copy && HasFallback(ability))guid=DeckDefinition(model,card,ability,options->SubsetQuery,lane);
+    auto statsClass=BNM::Class("PvZCards.Core.Systems","CopyStatsSystem");
+    auto statsMethod=statsClass.GetMethod("ProcessEffect",1).cast<void>();
+    auto statsService=options->CopyStats&&copy&&legalDonor?Engine::Match::Service(instances,statsClass):nullptr;
+    auto statsEffect=statsService?Core::ManagedPool::AcquireScoped(instances,BNM::Class("PvZCards.Engine.Effects","CopyStatsEffect")):nullptr;
+    if(options->CopyStats && (!statsEffect||!statsMethod.IsValid()))return false;
     if(guid<0 && HasFallback(ability) && find.IsValid()){
         auto* finder=Engine::Match::Provide(instances,finderClass.GetMonoType());
         if(finder)guid=find[finder](options->SubsetQuery,lane,effect);
@@ -158,6 +187,14 @@ inline bool Execute(Obj* model,Obj* effect){
         record.payload=History::TransformDonorPayload{donorId,targetId,donorLane};
         History::Writer::Commit(std::move(record),model,instances);
     }
+    if(statsEffect){
+        auto* runtime=statsEffect->Get();
+        for(const char* field:{"PlayerId","EffectEntityId","EffectGroupId","SortingIndex"}){auto f=base.GetField(field).cast<int>();if(f.IsValid())f[runtime].Set(f[effect].Get());}
+        auto source=base.GetField("SourceId").cast<int>();
+        source[runtime].Set(targetId);target[runtime].Set(donorId);
+        auto err=BNM::TryInvoke([&]{statsMethod[statsService->Get()](runtime);});
+        if(err.IsValid())LOG_ERR("CustomComponents/TransformExisting: stock stat copy failed target=%d donor=%d",targetId,donorId);
+    }
     Engine::SimulationChanges::Changed(model);
     if(play)Systems::CustomTriggerSystem::FireInModel("PlayTrigger",effect,model);
     CC_DIAG("CustomComponents/TransformExisting: target=%d donor=%d guid=%d consumed=%d play=%d",targetId,donorId,guid,int(consume),int(play));
@@ -181,7 +218,7 @@ inline bool Initialize(){
         Core::ComponentLifecycle::Patch(descriptor,baseDescriptor) &&
         Core::ComponentLifecycle::Patch(runtime,BNM::Class("PvZCards.Engine.Effects","MoveCardToLanesEffect")) &&
         Bridge::Register("PvZCards.Engine.Components",DescriptorName,"PvZCards.Engine.Components","TransformIntoCardFromSubsetEffectDescriptor",
-            {{"PluckFailSafe",K::Bool},{"MakeACopy",K::Bool},{"FirePlayTrigger",K::Bool}},false) &&
+            {{"PluckFailSafe",K::Bool},{"MakeACopy",K::Bool},{"FirePlayTrigger",K::Bool},{"PluckFromDeck",K::Bool},{"CopyStats",K::Bool}},false) &&
         Core::ComponentLifecycle::PatchVirtual(descriptor,baseDescriptor,BNM::Class("PvZCards.Engine.Components","EffectDescriptor"),"ToEffect",2) &&
         Engine::AbilityConversion::Add(Convert) && Engine::EffectGuards::RegisterPreparation(Prepare,-27);
 }

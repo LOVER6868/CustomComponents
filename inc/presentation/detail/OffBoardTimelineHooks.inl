@@ -114,15 +114,16 @@
             return;
         }
 
-        lifecycleTargetAnimation = animation;
-        Obj* containerForLifecycle = timelineCommandContainer[animation].Get();
-        lifecycleTargetQueue = (containerForLifecycle && commandAnimationQueue.IsValid())
-            ? commandAnimationQueue[containerForLifecycle].Get() : nullptr;
-        lifecycleQueueUpdates = 0;
-        lifecycleQueueLastSignature = ~std::uint64_t{ 0 };
-        CUSTOMCOMPONENTS_ZTAP_TRACE("CustomComponents/ZoneTriggeredAbilityPresentation/LIFECYCLE: TRACK animation=%p container=%p queue=%p sourceId=%d",
-            animation, containerForLifecycle, lifecycleTargetQueue, presentationSourceId);
-        LogQueueLifecycle(lifecycleTargetQueue, "AT START", true);
+        if constexpr (Diagnostics::kSelectionTrace) {
+            lifecycleTargetAnimation = animation;
+            Obj* containerForLifecycle = timelineCommandContainer[animation].Get();
+            lifecycleTargetQueue = (containerForLifecycle && commandAnimationQueue.IsValid())
+                ? commandAnimationQueue[containerForLifecycle].Get() : nullptr;
+            lifecycleQueueUpdates = 0;
+            lifecycleQueueLastSignature = ~std::uint64_t{ 0 };
+            CUSTOMCOMPONENTS_ZTAP_TRACE("CustomComponents/ZoneTriggeredAbilityPresentation/LIFECYCLE: TRACK animation=%p container=%p queue=%p sourceId=%d",
+                animation, containerForLifecycle, lifecycleTargetQueue, presentationSourceId);
+        }
         // Register before stock OnStarted in case the callback is synchronous.
         RememberLoadScope(animation, expectedMapper, presentationSourceId);
         ZoneNullTimelineScope scope(expectedMapper, presentationSourceId);

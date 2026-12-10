@@ -21,6 +21,8 @@
 #include <cmath>
 #include <string>
 #include <atomic>
+#include <chrono>
+#include <log.h>
 
 namespace CustomComponents::Integration::ReplayProvider {
 using Obj=BNM::IL2CPP::Il2CppObject;
@@ -114,6 +116,56 @@ inline void OnSettled(Obj* model){
     // is coalesced to the owning frontend's next tick.
     if(reinterpret_cast<std::uintptr_t>(model)==Core::SceneViewContext::ModelIdentity())historyDirty=true;
 }
+// Record the opposite side's legal plays from the same frontend projection.
+// Never alter PlayCache or query prediction/AI models. The pooled list is
+// borrowed only for this call, then returned to its owning GameFacade.
+inline void CaptureOpponentPlayability(Obj* game,int owner){
+    namespace Hand=Engine::HandPlayability;
+    std::vector<int> playable;
+    if(owner<0)return;
+    static auto model=BNM::Class("PvZCards.Core.Utilities","GameModel");
+    static auto deciderField=model.GetField("<GameFacadeDecider>k__BackingField").cast<Obj*>();
+    static auto facadeType=BNM::Class("PvZCards.Core.Utilities","GameFacade");
+    static auto projection=facadeType.GetField("<EntityModel>k__BackingField").cast<Obj*>();
+    static auto phase=facadeType.GetMethod("IsPlayCardPhase",0).cast<bool>();
+    static auto turn=facadeType.GetMethod("IsPlayerTurn",1).cast<bool>();
+    static auto plays=facadeType.GetMethod("GetValidPlays",1).cast<Obj*>();
+    static auto release=facadeType.GetMethod("Return",1).cast<void>();
+    static auto playType=BNM::Class("PvZCards.Engine.Dtos","Play");
+    static auto type=playType.GetField("Type").cast<int>(),card=playType.GetField("CardId").cast<int>(),player=playType.GetField("PlayerId").cast<int>();
+    Obj* facade=nullptr;Obj* result=nullptr;bool known=false;
+    auto error=BNM::TryInvoke([&]{
+        if(!deciderField.IsValid()||!projection.IsValid()||!phase.IsValid()||!turn.IsValid()||!plays.IsValid()||!release.IsValid()||!type.IsValid()||!card.IsValid()||!player.IsValid())return;
+        auto* decider=deciderField[game].Get();if(!decider)return;
+        auto get=BNM::Class(decider->klass).GetMethod("GetGameFacade",0).cast<Obj*>();if(!get.IsValid())return;
+        facade=get[decider]();
+        auto matches=[&](Obj* candidate){if(!candidate)return false;auto* model=projection[candidate].Get();return model&&(Engine::FrontendServices::IsPresentationModel(model)||reinterpret_cast<std::uintptr_t>(model)==Core::SceneViewContext::ModelIdentity());};
+        if(!matches(facade)){
+            auto local=BNM::Class(decider->klass).GetField("<LocalGameFacade>k__BackingField").cast<Obj*>();
+            auto* authoritative=local.IsValid()?local[decider].Get():nullptr;
+            if(!matches(authoritative))return;facade=authoritative;
+        }
+        // The current card-play phase IS a blocking effect. Rejecting all
+        // blocking effects makes valid opponent plays impossible to capture.
+        if(!phase[facade]()||!turn[facade](owner)){known=true;return;}
+        struct Restore{Obj* previous=Hand::cacheGame;~Restore(){Hand::cacheGame=previous;}}restore;
+        Hand::cacheGame=game;
+        result=plays[facade](owner);if(!result)return;
+        auto* list=reinterpret_cast<BNM::Structures::Mono::List<Obj*>*>(result);
+        if(list->size<0||list->size>4096||(list->size>0&&(!list->items||list->size>list->GetCapacity())))return;
+        known=true;
+        for(int i=0;i<list->size&&playable.size()<128;++i){
+            auto* play=list->GetData()[i];if(!play||player[play].Get()!=owner)continue;
+            const int kind=type[play].Get(),id=card[play].Get();
+            if(kind==3&&id>=0&&std::find(playable.begin(),playable.end(),id)==playable.end())playable.push_back(id);
+        }
+    });
+    if(result&&facade)BNM::TryInvoke([&]{release[facade](result);});
+    if(error.IsValid()||!known)return;
+    static Obj* lastGame=nullptr;static int lastOwner=-1;static std::vector<int> last;
+    if(game!=lastGame||owner!=lastOwner||last!=playable){LOG_INFO("MatchRecorder/LEGALITY: opponent=%d playable=%zu",owner,playable.size());lastGame=game;lastOwner=owner;last=playable;}
+    MatchRecorder::RecordHandPlayability(owner,playable);
+}
 inline void CaptureHandPlayabilityImpl(Obj* command){
     namespace Hand=Engine::HandPlayability;
     if(!MatchRecorder::IsRecording()||Hand::dirty)return;
@@ -123,16 +175,15 @@ inline void CaptureHandPlayabilityImpl(Obj* command){
     static auto playerId=BNM::Class("PvZCards.Core.Utilities","GameModel").GetField("LocalPlayerId").cast<int>();
     if(!command||!game||!model.IsValid()||model[command].Get()!=game||!playerId.IsValid())return;
     const int input=Hand::InputState();
-    if(input<0)return;
     std::vector<int> playable;
     if(Hand::DisplayAllowed(input)){
         auto* cache=Hand::Cache();
         using IdList=BNM::Structures::Mono::List<int>;
         static auto cards=BNM::Class("PvZCards.Game","PlayCache").GetField("PlayableCards").cast<IdList*>();
         auto* list=cache&&cards.IsValid()?cards[cache].Get():nullptr;
-        if(!list||list->size<0||list->size>128)return;
+        if(!list||list->size<0||list->size>128){MatchRecorder::RecordHandPlayability(playerId[game].Get(),{});return;}
         if(list->size>0){
-            if(!list->items||list->size>list->GetCapacity())return;
+            if(!list->items||list->size>list->GetCapacity()){MatchRecorder::RecordHandPlayability(playerId[game].Get(),{});return;}
             playable.assign(list->GetData(),list->GetData()+list->size);
         }
     }
@@ -141,10 +192,19 @@ inline void CaptureHandPlayabilityImpl(Obj* command){
 inline void CaptureHandPlayability(Obj* command){
     BNM::TryInvoke([&]{CaptureHandPlayabilityImpl(command);});
 }
+inline void CaptureOpponentTick(){
+    using Clock=std::chrono::steady_clock;static Clock::time_point next{};
+    if(!MatchRecorder::IsRecording()||Clock::now()<next)return;
+    next=Clock::now()+std::chrono::milliseconds(75);
+    BNM::TryInvoke([&]{auto* game=Engine::FrontendServices::Game();if(!game)return;
+        static auto opponent=BNM::Class("PvZCards.Core.Utilities","GameModel").GetField("OpponentPlayerId").cast<int>();
+        if(opponent.IsValid())CaptureOpponentPlayability(game,opponent[game].Get());});
+}
 inline bool Register(){
     return ReplayVisualProvider::Register() && MatchRecorder::RegisterExtension("CustomComponents",&Capture)
         && Engine::SimulationChanges::settled.Add(&OnSettled)
         && Core::FrontendTickDispatcher::additionalPresentationTicks.Add(FlushHistory)
+        && Core::FrontendTickDispatcher::additionalPresentationTicks.Add(CaptureOpponentTick)
         && Engine::HandPlayability::afterHighlight.Add(CaptureHandPlayability);
 }
 }

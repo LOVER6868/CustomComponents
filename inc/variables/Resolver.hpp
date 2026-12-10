@@ -63,8 +63,8 @@ struct QueryScope {
         if(!Core::ManagedRuntime::SetReference(context,nativeContextModelField,c.model)){context=nullptr;return;}Core::Metadata::Bind(querySelfId,context).Set(c.source);if(!borrowed)Core::Metadata::Bind(querySetSourceId,context)(c.source);Core::Metadata::Bind(querySetTargetId,context)(c.target);Core::Metadata::Bind(querySetEffectId,context)(c.effect);
     }
     ~QueryScope(){if(borrowed && context)Core::ManagedPool::Return(instances,context);}
-    std::vector<Obj*> Find(Obj* query,bool database=false){
-        if(!query || !context)return {};
+    std::optional<std::vector<Obj*>> FindChecked(Obj* query,bool database=false){
+        if(!query || !context)return std::nullopt;
         if(!database && query->klass && query->klass->name && std::string_view(query->klass->name)=="SelfQuery"){
             auto self=Core::Metadata::Bind(querySelfId,context).Get();
             Obj* owner=Engine::EntityAccess::Find(NativeContextModel(context),self);
@@ -73,10 +73,16 @@ struct QueryScope {
         Engine::EntityAccess::List* list=nullptr;
         // The one-argument database finder discards the caller's live context.
         // Use its contextual overload for picked GUIDs and source variables.
-        auto type=BNM::Class(database?"PvZCards.Core.Utilities":"PvZCards.Engine",database?"CardDatabase":"EntityFinder");
-        auto find=type.GetMethod("FindEntities",{"query","context"}).cast<Engine::EntityAccess::List*>();
-        Obj* owner=database?Engine::BoardPlacement::Database():Finder(NativeContextModel(context));if(!owner || !find.IsValid())return {};list=find[owner](query,context);
-        Core::ManagedRuntime::Root result(reinterpret_cast<Obj*>(list));if(!Engine::EntityAccess::Valid(list) || list->size>20000)return {};return {list->items->m_Items,list->items->m_Items+list->size};
+        static const auto liveFind=BNM::Class("PvZCards.Engine","EntityFinder").GetMethod("FindEntities",{"query","context"}).cast<Engine::EntityAccess::List*>();
+        static const auto databaseFind=BNM::Class("PvZCards.Core.Utilities","CardDatabase").GetMethod("FindEntities",{"query","context"}).cast<Engine::EntityAccess::List*>();
+        auto find=database?databaseFind:liveFind;
+        Obj* owner=database?Engine::BoardPlacement::Database():Finder(NativeContextModel(context));if(!owner || !find.IsValid())return std::nullopt;
+        list=find[owner](query,context);
+        Core::ManagedRuntime::Root result(reinterpret_cast<Obj*>(list));if(!Engine::EntityAccess::Valid(list) || list->size>20000)return std::nullopt;
+        return std::vector<Obj*>{list->items->m_Items,list->items->m_Items+list->size};
+    }
+    std::vector<Obj*> Find(Obj* query,bool database=false){
+        return FindChecked(query,database).value_or(std::vector<Obj*>{});
     }
 };
 inline Obj* Find(Obj* model,int id){return Engine::EntityAccess::Find(model,id);}
@@ -229,7 +235,7 @@ inline std::optional<Value> Read(Obj* model,Obj* owner,std::string_view name){
     }
     auto found=table.find(name);std::optional<Value> result=found==table.end()?std::nullopt:std::optional<Value>(found->second);if(!Engine::SimulationChanges::depth)ModelIndex(model).values[key]=result;return result;
 }
-inline int Multiplier(Context c,Obj* runtime){
+inline std::optional<int> Multiplier(Context c,Obj* runtime){
     // Numeric SetVariable without any multiplier must add its literal Value,
     // not multiply it by zero because the trigger carried SourceId=-1.
     Obj* entity=Find(c.model,c.effect);
@@ -237,10 +243,17 @@ inline int Multiplier(Context c,Obj* runtime){
                    !Engine::EntityAccess::Component(entity,"LevelSpentMultiplier") &&
                    !Engine::EntityAccess::Component(entity,"QueryMultiplier")))return 1;
     c.source=ResolveSource(c.model,c.source,c.effect,c.target);
+    // Native CalculateEffectEntityMultiplier returns int and cannot represent
+    // undefined. Custom setters use the same binding evaluator with validity.
+    if(Engine::EntityAccess::Component(entity,"VariableMultiplier") || Engine::EntityAccess::Component(entity,"LevelSpentMultiplier")){
+        if(!continuousMultiplier)return std::nullopt;
+        c.runtime=runtime;
+        return continuousMultiplier(c,entity);
+    }
     auto service=Engine::Match::Service(Engine::Match::Instances(Find(c.model,c.source)),BNM::Class("PvZCards.Core.Systems.Utilities","MultiplierCalculator"));
-    if(!service || !service->Get())return 0; // Explicit multiplier: fail closed.
+    if(!service || !service->Get())return std::nullopt; // Explicit multiplier: fail closed.
     auto calculate=BNM::Class("PvZCards.Core.Systems.Utilities","MultiplierCalculator").GetMethod("CalculateEffectEntityMultiplier",2).cast<int>();
-    return calculate.IsValid()?calculate[service->Get()](runtime,0):0;
+    return calculate.IsValid()?std::optional<int>(calculate[service->Get()](runtime,0)):std::nullopt;
 }
 inline bool Prepare(const Engine::EffectGuards::Context& context){
     if(!context.effect || !context.effect->klass || std::string_view(context.effect->klass->name)!="SetVariableEffect")return true;
@@ -254,7 +267,7 @@ inline bool Prepare(const Engine::EffectGuards::Context& context){
         ++recipientCount;
         auto table=Stored(owner);auto value=Resolve(*spec,c,owner);
         if(!table)++missingStore;if(!value)++missingValue;
-        if(table && value){if(auto n=value->Integer()){auto total=std::int64_t(*n)*Multiplier(c,context.effect);if(total<INT32_MIN || total>INT32_MAX)value={};else value->items[0]=int(total);}if(value){
+        if(table && value){if(auto n=value->Integer()){auto factor=Multiplier(c,context.effect);if(!factor){value={};++missingValue;}else{auto total=std::int64_t(*n)* *factor;if(total<INT32_MIN || total>INT32_MAX)value={};else value->items[0]=int(total);}}if(value){
                 auto duration=Text(spec->Duration,"Permanent"),operation=Text(spec->Operation,"Set");
                 const int durationId=Engine::EffectDurations::Parse(duration);
                 if(durationId==Engine::EffectDurations::Permanent){

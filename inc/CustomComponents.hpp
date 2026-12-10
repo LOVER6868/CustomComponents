@@ -96,6 +96,7 @@
 #include "presentation/ZoneTriggeredAbilityPresentationSystem.hpp"
 #include "presentation/DiscardPileViewer.hpp"
 #include "presentation/SuperpowerDeckPresentation.hpp"
+#include "presentation/BlockMeterPresentation.hpp"
 
 // Trigger systems
 #include "triggers/CustomTriggerSystem.hpp"

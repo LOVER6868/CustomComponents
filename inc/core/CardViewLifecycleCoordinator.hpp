@@ -24,6 +24,7 @@
 #include <algorithm>
 #include "diagnostics/DiagnosticLogging.hpp"
 #include "core/SceneViewContext.hpp"
+#include "core/CardViewReplacementPolicy.hpp"
 #include "log.h"
 
 namespace CustomComponents::Core::CardViewLifecycleCoordinator {
@@ -318,7 +319,12 @@ namespace CustomComponents::Core::CardViewLifecycleCoordinator {
 
         // Never touch non-return or replacement loads. The stock replacement
         // mechanism is reserved for stock transforms and the existing hand path.
-        if (guardEnabled && (!replacement || oldView) && id >= 0 && (IsReturned(id) || oldView) &&
+        const bool successorReplacement = guardEnabled && replacement && oldView && CardViewReplacementPolicy::CanReplaceSuccessor(replacement,
+            reinterpret_cast<std::uintptr_t>(existing), reinterpret_cast<std::uintptr_t>(oldView),
+            outstanding, alreadyQueued, Alive(existing));
+        if (successorReplacement && oldView)
+            CC_DIAG("CustomComponents/CardLife/COORD: STOCK_REPLACEMENT_SUCCESSOR id=%d mapped=%p stale=%p",id,existing,oldView);
+        if (guardEnabled && !successorReplacement && (!replacement || oldView) && id >= 0 && (IsReturned(id) || oldView) &&
             (existing || outstanding || alreadyQueued || Alive(oldView))) {
             if (deferred.size() < kMaxDeferred) {
                 DeferredCreate item;
@@ -343,7 +349,7 @@ namespace CustomComponents::Core::CardViewLifecycleCoordinator {
         SubmitCreate(self, cardData, callback, parentGO, replacement, method, id);
     }
     inline void ProcessDeferredOnFrontendTick() {
-        if (!guardEnabled || draining || deferred.empty()) return;
+        if (!guardEnabled || draining || (deferred.empty() && retiringViews.empty())) return;
         draining = true;
         // At most one request per entity is released in a frame. A new mapped
         // view must never be overwritten by a later pending request.
@@ -370,15 +376,19 @@ namespace CustomComponents::Core::CardViewLifecycleCoordinator {
             Obj* oldView=retiring!=retiringViews.end()?retiring->second.view->Get():nullptr;
             const bool destroyed=oldView && !Alive(oldView);
             const bool retirementConfirmed = !item.blockedView || item.stockRetired || destroyed;
+            const bool earlierSame = std::any_of(deferred.begin(),deferred.begin()+i,[&](const auto& prior){return prior.id==item.id;});
+            const bool successorReplacement = item.replacement && item.blockedView && item.blockedView != reinterpret_cast<std::uintptr_t>(existing) &&
+                CardViewReplacementPolicy::CanReplaceSuccessor(item.replacement, reinterpret_cast<std::uintptr_t>(existing),
+                    reinterpret_cast<std::uintptr_t>(oldView), Outstanding(item.id), earlierSame, Alive(existing));
             const bool release = cardMapper && data && callback && viewMapper &&
-                !existing && retirementConfirmed && (!oldView || destroyed) && Outstanding(item.id) == 0 &&
+                (successorReplacement || (!existing && retirementConfirmed && (!oldView || destroyed))) && Outstanding(item.id) == 0 &&
                 std::find(releasedIds.begin(), releasedIds.end(), item.id) == releasedIds.end();
             if (!release) {
                 if (++item.frames == kWarningFrames ||
                     (item.frames > kWarningFrames && item.frames % kWarningFrames == 0)) {
-                    LOG_ERR("CustomComponents/CardLife/COORD: STILL_WAITING id=%d frames=%u mapped=%p blocked=%p retired=%d inflight=%d queue=%zu",
+                    LOG_ERR("CustomComponents/CardLife/COORD: STILL_WAITING id=%d frames=%u mapped=%p blocked=%p retired=%d inflight=%d queue=%zu replacement=%d",
                             item.id, item.frames, existing, (void*)item.blockedView,
-                            (int)item.stockRetired, Outstanding(item.id), deferred.size());
+                            (int)item.stockRetired, Outstanding(item.id), deferred.size(), (int)item.replacement);
                 }
                 ++i;
                 continue;
@@ -388,13 +398,14 @@ namespace CustomComponents::Core::CardViewLifecycleCoordinator {
             DeferredCreate pending = item; // retain GC roots until stock call returns
             deferred.erase(deferred.begin() + i);
             releasedIds.push_back(id);
-            Record("CREATE_RELEASE", id, viewMapper, nullptr, callback);
+            Record("CREATE_RELEASE", id, viewMapper, existing, callback, successorReplacement ? 1 : 0);
+            if(successorReplacement) CC_DIAG("CustomComponents/CardLife/COORD: RELEASE_STOCK_REPLACEMENT id=%d mapped=%p blocked=%p",id,existing,(void*)pending.blockedView);
             CC_DIAG("CustomComponents/CardLife/COORD: RELEASE id=%d frames=%u remaining=%zu",
                      id, pending.frames, deferred.size());
             // Dispatch using stock CreateCardAsync. We deliberately do not
             // bypass its callback: LoadCardsTask must complete normally.
             SubmitCreate(cardMapper, data, callback, parent, pending.replacement, method, id);
-            retiringViews.erase(id);
+            if(!successorReplacement) retiringViews.erase(id);
             FreeDeferred(pending);
         }
         for(auto it=retiringViews.begin();it!=retiringViews.end();) {

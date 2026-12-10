@@ -204,7 +204,6 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
     inline SourceParticleFn originalDrawSourceParticle = nullptr;
     inline SourceParticleFn originalBaseSourceParticle = nullptr;
     inline PersistentVisualsFn originalCreatePersistentVisuals = nullptr;
-    inline LifecycleVoidFn originalCheckForCompletion = nullptr;
     inline LifecycleVoidFn originalQueueUpdate = nullptr;
     inline LifecycleBoolFn originalQueueIsEmpty = nullptr;
     inline LifecycleBoolFn originalQueueCanYield = nullptr;
@@ -812,6 +811,8 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
         return found && view != nullptr;
     }
 
+    #include "presentation/detail/SunCostAnimationGuard.inl"
+
     // Called only after the owning stock animation queue becomes empty.
     // Unlike the return-ticket path this is equally valid for either client:
     // it uses the already-mapped CardView and the client's live gameplay model.
@@ -889,7 +890,14 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
             // card views; a new binding or native hand show forces a refresh.
             auto snapshot=Presentation::CardStats::Read(entity);
             const int printed=frameCurrentAttack.IsValid()?Core::Metadata::Bind(frameCurrentAttack,frame).Get():-1;
+            const int printedCost=frameCurrentSunCost.IsValid()?Core::Metadata::Bind(frameCurrentSunCost,frame).Get():-1;
             Presentation::CardStats::Apply(frame,snapshot);
+            static unsigned costReconcileLogs=0;
+            if(visibleHand && frameCurrentSunCost.IsValid() && snapshot.cost && printedCost!=*snapshot.cost && costReconcileLogs<128){
+                ++costReconcileLogs;
+                LOG_INFO("CustomComponents/Cost/VIEW: card=%d printed=%d model=%d reconciled=%d",
+                    binding.id,printedCost,*snapshot.cost,Core::Metadata::Bind(frameCurrentSunCost,frame).Get());
+            }
             if(snapshot.attack && printed!=*snapshot.attack)
                 LOG_INFO("CustomComponents/Stats/RECONCILE: card=%d owner=%d printed=%d modelAttack=%d lane=%d",binding.id,Engine::BoardPlacement::Owner(entity),printed,*snapshot.attack,int(lane));
             // The stock UI already owns most icon lifecycles. Only refresh
@@ -1242,7 +1250,6 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
         auto createPersistentVisuals = visualEffectEventAction.GetMethod("CreatePersistentVisuals", 1);
         nullEffectAnimationCtor = nullEffectAnimationClass.GetMethod(".ctor", 0).cast<void>();
 
-        auto checkForCompletion = timelineAnimation.GetMethod("CheckForCompletion", 0);
         auto queueAddAnimation = animationQueue.GetMethod("AddAnimation", 1);
         auto queueAddFrontAnimation = animationQueue.GetMethod("AddAnimationToFrontOfQueue", 1);
         auto queueStartAnimation = animationQueue.GetMethod("StartAnimation", 1);
@@ -1272,7 +1279,6 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
             queueFrontAnimations.IsValid() &&
             effectIsStarted.IsValid() &&
             effectIsCancelled.IsValid() &&
-            checkForCompletion.IsValid() &&
             queueUpdate.IsValid() &&
             queueIsEmpty.IsValid() &&
             triggeredCanYield.IsValid() &&
@@ -1572,7 +1578,6 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
             return false;
         }
 
-        CustomComponents::Core::Hooks::Install(checkForCompletion, CheckForCompletionHook, originalCheckForCompletion);
         if (queueAddAnimation.IsValid())
             CustomComponents::Core::Hooks::Install(queueAddAnimation, QueueAddAnimationHook, originalQueueAddAnimation);
         if (queueAddFrontAnimation.IsValid())
@@ -1589,7 +1594,7 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
             CustomComponents::Core::Hooks::Install(queueCanYield, QueueCanYieldHook, originalQueueCanYield);
         LOG_INFO("CustomComponents/Pick3/PASSIVE_VISUAL: canYieldHook=%d", originalQueueCanYield ? 1 : 0);
         CustomComponents::Core::Hooks::Install(triggeredCanYield, TriggeredCanYieldHook, originalTriggeredCanYield);
-        if (!originalCheckForCompletion || !originalQueueUpdate ||
+        if (!originalQueueUpdate ||
             !originalQueueIsEmpty || !originalTriggeredCanYield) {
             LOG_ERR("CustomComponents/ZoneTriggeredAbilityPresentation/LIFECYCLE: hook installation failed");
             return false;
@@ -1668,6 +1673,9 @@ namespace CustomComponents::Systems::ZoneTriggeredAbilityPresentationSystem {
         if constexpr (false) CC_DIAG("CustomComponents/DECK-HANG-DIAG: INSTALL onStarted=%d native=%p (read-only)",
             int(originalTriggeredAbilityOnStarted != nullptr),
             reinterpret_cast<void*>(triggeredOnStarted.GetOffset()));
+
+        if (!InstallSunCostAnimationGuard())
+            LOG_ERR("CustomComponents/SunCostAnimation: guard unavailable; native behavior retained");
 
         InstallOffBoardAudit();
 

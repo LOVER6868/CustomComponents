@@ -1,0 +1,7 @@
+# OutgoingBuffMultiplier (ability ID 36)
+
+Grant this ability to a player entity, not to a fighter, to adjust the signed Attack/Health deltas of that player's card-originated native BuffEffect processing. The value contributes an additional factor: value 1 doubles ordinary buffs and nerfs, two sources of 1 triple them. Incoming BuffMultiplier remains a distinct target-side modifier; extra factors add. The native BuffSystem hook already owned by DiscardedSystem is reused, and the original handler writes the records. Source resolution prefers EffectEntity.SourceId (the card that owns the ability) and falls back to runtime Effect.SourceId only if the former cannot be resolved. Player resolution uses the same model and BoardPlacement::Player.
+
+Waiter Zombie uses a continuous GrantAbilityEffectDescriptor with value 1 on the Zombie player. Native source-based grant removal should remove its contribution when the granting fighter leaves play. Existing continuous stat buffs already applied before the aura appears are not explicitly invalidated by this patch. Non-BuffEffect stat setters, healing, and direct damage are not modified. Signed native buff deltas are saturated to int32. No new native hook is installed.
+
+Validation: full module host syntax compilation passed. Android NDK build, Sprig PowerShell lint, and actual match testing remain outstanding. Verify friendly buff, friendly nerf on an enemy, enemy buff on a friendly card, simultaneous Waiters, removal, continuous stat auras, and interaction with exact-stat swap effects.

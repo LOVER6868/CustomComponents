@@ -17,9 +17,9 @@ Use stock `GrantAbilityEffectDescriptor` with `GrantableAbilityType` set to a re
 | `OverhealToHealth` | 27 | Turn excess healing into a stock health buff |
 | `ExtraDrawPerTurn` | 35 | Increase the receiving player's turn-start draw count |
 
-Armor also uses the game’s normal special-ability icon. Charge keeps its value in inherited counters; active counter values add together. Thrash sends excess resolved fighter damage to the hero opposing the damage source, including when the damage source hits itself. No overflow means no extra damage.
+Armor also uses the game’s normal special-ability icon. Charge uses signed native numerical modifiers; inherited `Counters` are retained as the legacy innate authoring format. Author Charge in raw meter units (Charge 1 = 10, Charge -1 = -10). See [signed Charge](charge-signed-numeric.md). Thrash sends excess resolved fighter damage to the hero opposing the damage source, including when the damage source hits itself. No overflow means no extra damage.
 
-Common durations are `Permanent`, `EndOfTurn`, and `NextFighter`. Numeric grants can use `ModifyOperation: "Add"` or `"Set"`; marker abilities ignore the number. Use `RemoveGrantAbilityEffectDescriptor` with `Mode: "All"` to remove even innate state, or `Mode: "SourceAndDuration"` to remove only one source's grant. Ordinary duration expiry still works. The stock descriptor’s removal path is also used when continuous effects expire; explicit removals create the same kind of runtime removal effect. Generated runtime-effect shapes are for inspection, not card authoring. See [removal examples](../../examples/abilities/removal/README.md).
+Common durations are `Permanent`, `EndOfTurn`, `NextFighter`, and `StartOfTricks`. Numeric grants can use `ModifyOperation: "Add"` or `"Set"`; marker abilities ignore the number. Use `RemoveGrantAbilityEffectDescriptor` with `Mode: "All"` to remove even innate state, or `Mode: "SourceAndDuration"` to remove only one source's grant. Ordinary duration expiry still works. The stock descriptor’s removal path is also used when continuous effects expire; explicit removals create the same kind of runtime removal effect. Generated runtime-effect shapes are for inspection, not card authoring. See [removal examples](../../examples/abilities/removal/README.md).
 
 ## ExtraDrawPerTurn
 

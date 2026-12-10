@@ -21,6 +21,17 @@ inline Core::WeakObjectSettings<State> states;
 inline std::map<std::pair<std::uintptr_t,int>,int> restoration;
 inline void PoolCreated(const History::Event& event){
     const auto& record=event.record;
+    if(record.kind==History::Kind::ZoneTransfer && record.to==History::Origin::Pool && record.model==Core::SceneViewContext::ModelIdentity()){
+        auto* model=reinterpret_cast<Obj*>(record.model);
+        auto* transfer=std::get_if<History::TransferPayload>(&record.payload);
+        auto* destination=transfer?Engine::EntityAccess::Find(model,transfer->to):nullptr;
+        if(destination && Engine::EntityAccess::Component(destination,"SuperpowerPool")){
+            auto* ordered=Engine::EntityAccess::Component(destination,"OrderedCardPool");
+            auto entries=BNM::Class("PvZCards.Engine.Components","OrderedCardPool").GetField("Entries").cast<Engine::EntityAccess::List*>();
+            auto* list=ordered && entries.IsValid()?entries[ordered].Get():nullptr;
+            if(Engine::EntityAccess::Valid(list) && list->size>0)restoration[{record.model,record.ownerId}]=list->size;
+        }
+    }
     auto* pool=std::get_if<History::PoolCreatedPayload>(&record.payload);
     if(record.kind==History::Kind::CardCreated && pool && pool->superpowers && pool->before==0 && pool->after>0 &&
        record.model==Core::SceneViewContext::ModelIdentity())restoration[{record.model,pool->owner}]=pool->after;

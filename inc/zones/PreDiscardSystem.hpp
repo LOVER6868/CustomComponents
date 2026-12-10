@@ -1,5 +1,6 @@
 #pragma once
 #include "history/DomainRecords.hpp"
+#include "zones/DeathTaggingGuard.hpp"
 #include "core/NativeConstruction.hpp"
 #include "core/ComponentLifecycle.hpp"
 #include "core/CustomFieldBridgeSystem.hpp"
@@ -78,6 +79,51 @@ inline void Remove(Obj* card,const char* name){
     auto type=BNM::Class("PvZCards.Engine.Components",name);
     if(card && type.IsValid() && remove.IsValid() && Engine::EntityAccess::Component(card,name))if(Obj* component=Core::Metadata::Bind(remove,card)(type.GetMonoType()))Core::ManagedPool::Return(Engine::Match::Instances(card),component);
 }
+struct BounceAttempt {unsigned long long event;int card;bool dead;};
+inline thread_local std::vector<BounceAttempt> bounceAttempts;
+inline bool PrepareDeathSensitiveEffect(const Engine::EffectGuards::Context& context) {
+    Obj* effect=context.effect;
+    if(!effect || !effect->klass)return true;
+    const std::string_view kind=effect->klass->name;
+    if(kind!="FrenzyEffect" && kind!="ReturnToHandFromPlayEffect")return true;
+    Obj* model=Core::ModelRegistry::Get(Engine::RouterContext::RouterModel(context.router));
+    const int id=Core::Metadata::Bind(target,effect).Get();
+    Obj* card=Engine::EntityAccess::Find(model,id);
+    if(!card)return true;
+    const bool marked=Engine::EntityAccess::Component(card,"MarkedForDeath")!=nullptr;
+    const bool dead=Engine::EntityAccess::Component(card,"Dead")!=nullptr;
+    if(kind=="FrenzyEffect"){
+        if(marked || dead || Engine::EntityAccess::Component(card,"PreDiscardPending"))return false;
+        static auto calculate=BNM::Class("PvZCards.Engine.Components","Health").GetMethod("CalculateHealth",0).cast<int>();
+        Obj* health=Engine::EntityAccess::Component(card,"Health");
+        return !health || !calculate.IsValid() || Core::Metadata::Bind(calculate,health)()>0;
+    }
+    if(!marked || !Engine::EntityAccess::Component(card,"PreDiscardPending") ||
+        !Engine::EntityAccess::Component(card,"LaneElement"))return true;
+    Obj* ability=Engine::EntityAccess::Find(model,Core::Metadata::Bind(origin,effect).Get());
+    if(!Engine::EntityAccess::Component(ability,"PreDiscardFromPlayTrigger"))return true;
+    static auto originalContext=BNM::Class("PvZCards.Engine","Effect").GetField("Context").cast<Obj*>();
+    static auto originalTarget=BNM::Class("PvZCards.Engine","EffectContext").GetField("TargetId").cast<int>();
+    Obj* event=originalContext.IsValid()?Core::Metadata::Bind(originalContext,effect).Get():nullptr;
+    if(!event || !originalTarget.IsValid() || Core::Metadata::Bind(originalTarget,event).Get()!=id)return true;
+    bounceAttempts.push_back({Engine::EffectGuards::current.event,id,dead});
+    Remove(card,"MarkedForDeath");
+    if(dead)Remove(card,"Dead");
+    return true;
+}
+inline void FinishBounce(const Engine::EffectGuards::Context& context) {
+    if(bounceAttempts.empty() || bounceAttempts.back().event!=context.event)return;
+    const auto attempt=bounceAttempts.back();
+    bounceAttempts.pop_back();
+    Obj* model=Core::ModelRegistry::Get(Engine::RouterContext::RouterModel(context.router));
+    Obj* card=Engine::EntityAccess::Find(model,attempt.card);
+    if(!Engine::EntityAccess::Component(card,"LaneElement"))return;
+    // Stock could not move the card. Preserve the pending death for its continuation.
+    static auto marked=BNM::Class("PvZCards.Engine.Components","MarkedForDeath");
+    static auto dead=BNM::Class("PvZCards.Engine.Components","Dead");
+    Engine::Match::Component(card,marked.GetMonoType(),true);
+    if(attempt.dead)Engine::Match::Component(card,dead.GetMonoType(),true);
+}
 inline Obj* NewStep(Obj* instances,Obj* cause,int card,int phase){
     Obj* effect=Core::ManagedPool::Acquire(instances,BNM::Class("PvZCards.Engine.Effects","PreDiscardStepEffect"));
     if(!effect)return nullptr;
@@ -133,6 +179,7 @@ inline bool Prepare(const Engine::EffectGuards::Context& context){
         if(!Engine::EntityAccess::Component(card,"PreDiscardPending") || !Engine::EntityAccess::Component(card,"LaneElement"))return true;
         const bool markedBefore=Engine::EntityAccess::Component(card,"MarkedForDeath")!=nullptr;
         Remove(card,"MarkedForDeath");
+        Remove(card,"Dead"); // cancellation must also clear the stock death tag
         bool recorded=false;
         Obj* health=Engine::EntityAccess::Component(card,"Health");
         static auto damage=BNM::Class("PvZCards.Engine.Components","Health").GetField("CurrentDamage").cast<int>();
@@ -162,6 +209,7 @@ inline bool Prepare(const Engine::EffectGuards::Context& context){
     return true;
 }
 inline bool Initialize(){
+    if(!DeathTaggingGuard::Initialize())return false;
     for(auto name:{"PreDiscardFromPlayTrigger","PreDiscardPending","PendingDeathCause"})if(!CustomComponentRegistry::Register({name,"PvZCards.Engine.Components","EngineLib.dll","MarkerComponent","PvZCards.Engine.Components","EngineLib.dll"}))return false;
     auto marker=BNM::Class("PvZCards.Engine.Components","MarkerComponent");auto stepType=BNM::Class("PvZCards.Engine.Effects","PreDiscardStepEffect");
     auto cancel=BNM::Class("PvZCards.Engine.Components","CancelDeathEffectDescriptor");
@@ -171,6 +219,6 @@ inline bool Initialize(){
     if(!Systems::CustomFieldBridgeSystem::Register("PvZCards.Engine.Components","CancelDeathEffectDescriptor","PvZCards.Engine.Components","SetStatEffectDescriptor",{{"Health",K::Int32}},false))return false;
     auto base=BNM::Class("PvZCards.Engine","Effect");target=base.GetField("TargetId").cast<int>();source=base.GetField("SourceId").cast<int>();origin=base.GetField("EffectEntityId").cast<int>();validation=base.GetField("RequiresTargetValidation").cast<bool>();stage=stepType.GetField("Stage").cast<int>();requested=stepType.GetField("Health").cast<int>();
     auto discarder=BNM::Class("PvZCards.Core.Systems.Utilities","CardInPlayDiscarder");discarderModel=discarder.GetField("<Entities>k__BackingField").cast<Obj*>();
-    return target.IsValid() && source.IsValid() && origin.IsValid() && validation.IsValid() && stage.IsValid() && requested.IsValid() && discarderModel.IsValid() && Engine::EffectContinuations::Initialize() && Core::Hooks::Install(discarder.GetMethod("CreateAndQueueDiscardEffect",1),Discard,originalDiscard) && Engine::EffectGuards::RegisterPreparation(Prepare,-27) && Engine::EffectGuards::after.Add(Fatal);
+    return target.IsValid() && source.IsValid() && origin.IsValid() && validation.IsValid() && stage.IsValid() && requested.IsValid() && discarderModel.IsValid() && Engine::EffectContinuations::Initialize() && Core::Hooks::Install(discarder.GetMethod("CreateAndQueueDiscardEffect",1),Discard,originalDiscard) && Engine::EffectGuards::RegisterPreparation(Prepare,-27) && Engine::EffectGuards::RegisterPreparation(PrepareDeathSensitiveEffect,-26) && Engine::EffectGuards::after.Add(FinishBounce) && Engine::EffectGuards::after.Add(Fatal);
 }
 }

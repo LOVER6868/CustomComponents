@@ -9,6 +9,7 @@
 #include <BNM/ClassesManagement.hpp>
 #include <BNM/Defaults.hpp>
 #include "queries/PlacementQueries.hpp"
+#include "engine/ZoneChanges.hpp"
 #include "core/ComponentLifecycle.hpp"
 #include "core/CustomFieldBridgeSystem.hpp"
 #include "core/ManagedRuntime.hpp"
@@ -124,10 +125,12 @@ struct LanesRelativeToEntityQuery:Obj {
     Str* Direction=nullptr;
     Str* OriginEntityType=nullptr;
     int MaximumDistance=0;
+    bool UseFormerLane=false;
     BNM_CustomClass(LanesRelativeToEntityQuery,BNM::CompileTimeClassBuilder("PvZCards.Engine.Queries","LanesRelativeToEntityQuery","EngineLib.dll").Build(),BNM::CompileTimeClassBuilder("PvZCards.Engine.Queries","InHandQuery","EngineLib.dll").Build(),{});
     BNM_CustomField(Direction,BNM::Defaults::Get<Str*>(),"Direction");
     BNM_CustomField(OriginEntityType,BNM::Defaults::Get<Str*>(),"OriginEntityType");
     BNM_CustomField(MaximumDistance,BNM::Defaults::Get<int>(),"MaximumDistance");
+    BNM_CustomField(UseFormerLane,BNM::Defaults::Get<bool>(),"UseFormerLane");
     void Constructor(){auto ctor=BNM::Class("PvZCards.Engine.Queries","InHandQuery").GetMethod(".ctor",0).cast<void>();if(ctor.IsValid())ctor[this]();}
     bool Matches(Obj* candidate,Obj* context){
         if(!candidate || !Engine::EntityAccess::Component(candidate,"Lane"))return false;
@@ -135,6 +138,10 @@ struct LanesRelativeToEntityQuery:Obj {
         const auto mode=LaneTopology::Text(OriginEntityType,"Self");
         Obj* origin=LaneTopology::Origin(context,mode);
         auto from=LaneTopology::Order(model,origin),to=LaneTopology::Order(model,candidate);
+        if(!from && UseFormerLane && origin){
+            auto former=Engine::ZoneChanges::FormerLane(model,Engine::Match::Id(origin));
+            if(former)from=LaneTopology::Order(model,Engine::EntityAccess::Find(model,*former));
+        }
         // Surprise-phase contexts can have Source set while Self is absent.
         // This fallback remains source-specific: never substitute Target, which
         // identifies the event's trigger target rather than the card owner.
@@ -157,11 +164,11 @@ struct LanesRelativeToEntityQuery:Obj {
     }
     void DeepCopyFrom(Obj* source,Obj*){
         auto* s=reinterpret_cast<LanesRelativeToEntityQuery*>(source);
-        MaximumDistance=s?s->MaximumDistance:0;
+        MaximumDistance=s?s->MaximumDistance:0;UseFormerLane=s && s->UseFormerLane;
         LaneTopology::SetText(this,&Direction,s?s->Direction:nullptr);
         LaneTopology::SetText(this,&OriginEntityType,s?s->OriginEntityType:nullptr);
     }
-    void HandleReturnToPool(Obj*){MaximumDistance=0;LaneTopology::SetText(this,&Direction,nullptr);LaneTopology::SetText(this,&OriginEntityType,nullptr);}
+    void HandleReturnToPool(Obj*){MaximumDistance=0;UseFormerLane=false;LaneTopology::SetText(this,&Direction,nullptr);LaneTopology::SetText(this,&OriginEntityType,nullptr);}
     BNM_CustomMethod(Constructor,false,BNM::Defaults::Get<void>(),".ctor");
     BNM_CustomMethod(Matches,false,BNM::Defaults::Get<bool>(),"Matches",BNM::CompileTimeClassBuilder("PvZCards.Engine","Entity","EngineLib.dll").Build(),BNM::CompileTimeClassBuilder("PvZCards.Engine","EntityQueryContext","EngineLib.dll").Build());
     BNM_CustomMethodSkipTypeMatch(Matches);
@@ -175,13 +182,11 @@ template<int ContextEntityType> struct LastLaneOfEventEntityQuery:Obj {
     // Concrete derived types below carry the serialized game-facing names.
     bool MatchesLane(Obj* candidate,Obj* context){
         if(!candidate || !context || !Engine::EntityAccess::Component(candidate,"Lane"))return false;
-        static auto get=BNM::Class("PvZCards.Engine","EntityQueryContext").GetMethod("GetEntity",{std::string_view("type")}).cast<Obj*>();
-        static auto lastId=BNM::Class("PvZCards.Engine.Components","LastLane").GetField("LaneId").cast<int>();
-        if(!get.IsValid() || !lastId.IsValid())return false;
-        Obj* origin=get[context](ContextEntityType);
-        Obj* last=origin?Engine::EntityAccess::Component(origin,"LastLane"):nullptr;
-        if(!last)return false;
-        return Engine::Match::Id(candidate)==lastId[last].Get();
+        static auto get=BNM::Class("PvZCards.Engine","EntityQueryContext").GetMethod(ContextEntityType==2?"get_TargetId":"get_SourceId",0).cast<int>();
+        if(!get.IsValid())return false;
+        int origin=Core::Metadata::Bind(get,context)();
+        auto lane=Engine::ZoneChanges::FormerLane(Engine::BoardPlacement::Model(context),origin);
+        return lane && Engine::Match::Id(candidate)==*lane;
     }
 };
 
@@ -213,15 +218,13 @@ struct LastLaneOfPrimaryTargetQuery:LastLaneOfEventEntityQuery<2> {
         Obj* model=Engine::BoardPlacement::Model(context);
         static auto effectId=BNM::Class("PvZCards.Engine","EntityQueryContext").GetMethod("get_EffectEntityId",0).cast<int>();
         static auto selected=BNM::Class("PvZCards.Engine.Components","Targets").GetField("TargetEntityIds").cast<BNM::Structures::Mono::List<int>*>();
-        static auto lastId=BNM::Class("PvZCards.Engine.Components","LastLane").GetField("LaneId").cast<int>();
-        if(!model || !effectId.IsValid() || !selected.IsValid() || !lastId.IsValid())return false;
+        if(!model || !effectId.IsValid() || !selected.IsValid())return false;
         Obj* effect=Engine::EntityAccess::Find(model,effectId[context]());
         Obj* primary=Engine::EntityAccess::Component(effect,"PrimaryTargets");
         auto* ids=primary?selected[primary].Get():nullptr;
         if(!ids || !ids->items || ids->size!=1 || ids->size>int(ids->items->capacity))return false;
-        Obj* card=Engine::EntityAccess::Find(model,ids->items->m_Items[0]);
-        Obj* last=Engine::EntityAccess::Component(card,"LastLane");
-        return last && Engine::Match::Id(candidate)==lastId[last].Get();
+        auto lane=Engine::ZoneChanges::FormerLane(model,ids->items->m_Items[0]);
+        return lane && Engine::Match::Id(candidate)==*lane;
     }
     void DeepCopyFrom(Obj*,Obj*){}
     void HandleReturnToPool(Obj*){}
@@ -245,7 +248,7 @@ inline bool InitializeLaneQueries(){
         if(count){
             if(!Systems::CustomFieldBridgeSystem::Register("PvZCards.Engine.Queries",name,"PvZCards.Engine.Queries","InHandQuery",{{"Minimum",K::Int32},{"Maximum",K::Int32},{"Faction",K::String}},false))return false;
         }else if(std::string_view(name)=="LanesRelativeToEntityQuery") {
-            if(!Systems::CustomFieldBridgeSystem::Register("PvZCards.Engine.Queries",name,"PvZCards.Engine.Queries","InHandQuery",{{"Direction",K::String},{"OriginEntityType",K::String},{"MaximumDistance",K::Int32}},false))return false;
+            if(!Systems::CustomFieldBridgeSystem::Register("PvZCards.Engine.Queries",name,"PvZCards.Engine.Queries","InHandQuery",{{"Direction",K::String},{"OriginEntityType",K::String},{"MaximumDistance",K::Int32},{"UseFormerLane",K::Bool}},false))return false;
         }else if(!Systems::CustomFieldBridgeSystem::Register("PvZCards.Engine.Queries",name,"PvZCards.Engine.Queries","InHandQuery",{},false))return false;
     }
     return true;

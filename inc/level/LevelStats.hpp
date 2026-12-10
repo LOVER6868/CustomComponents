@@ -37,7 +37,10 @@ inline thread_local bool replacing=false;
 inline void RecordLevel(Obj* card,int oldEntry,int oldValue,int entry,int value,int cost,int attack,int health){
     Obj* model=History::Writer::Model(card);if(!model)return;
     History::Record r;r.kind=History::Kind::LevelChanged;r.visual=History::VisualPolicy::NoVisual;r.entityId=Engine::Match::Id(card);
-    r.payload=History::LevelPayload{r.entityId,oldEntry,entry,oldValue,value,cost,attack,health};
+    int absoluteCost=-1;
+    static auto calculate=BNM::Class("PvZCards.Engine.Utilities","ModifiableIntCalculator").GetMethod("CalculateValue",1).cast<int>();
+    if(auto* stat=Value(card,"SunCost","SunCostValue");stat&&calculate.IsValid())BNM::TryInvoke([&]{absoluteCost=std::max(0,calculate(stat));});
+    r.payload=History::LevelPayload{r.entityId,oldEntry,entry,oldValue,value,cost,attack,health,absoluteCost};
     Engine::SimulationChanges::Changed(model);History::Writer::Commit(std::move(r),model);
 }
 inline void Clear(Obj* card) {

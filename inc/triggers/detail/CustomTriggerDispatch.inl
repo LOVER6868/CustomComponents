@@ -488,6 +488,8 @@
                 model, expectedModel, candidates, rejected, queued,
                 Core::Metadata::Bind(effectSourceId,firingEffect).Get(), Core::Metadata::Bind(effectTargetId,firingEffect).Get());
         }
+        if(std::strcmp(eventName,"EnteredDiscardPileFromPlayTrigger")==0 && !Core::Performance::aiDepth)
+            LOG_INFO("CustomComponents/DiscardPileEntry/LISTENERS: target=%d candidates=%d rejected=%d queued=%d",eventIdentity.targetId,candidates,rejected,queued);
         // Single shared observer for *every* named custom trigger sent through
         // this dispatcher. This reports accepted enqueue count, not effect
         // resolution or model mutation. Predicted-model scans are suppressed.

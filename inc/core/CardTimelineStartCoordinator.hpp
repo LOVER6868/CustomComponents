@@ -10,6 +10,7 @@
 #include "log.h"
 #include <mutex>
 #include <unordered_map>
+#include <string_view>
 #include "core/MetadataBinding.hpp"
 #include "core/SceneViewContext.hpp"
 #include "core/CardTimelineTrackingPolicy.hpp"
@@ -25,6 +26,10 @@ using Obj = BNM::IL2CPP::Il2CppObject;
 inline void (*originalStart)(Obj*, const void*) = nullptr;
 inline void (*originalEnd)(Obj*, const void*) = nullptr;
 inline BNM::Field<Obj*> timelineCard;
+inline BNM::Field<Obj*> commandAnimParam,commandState,frameAnimator;
+inline BNM::Method<void> playNullTimeline;
+inline BNM::Method<bool> unityAlive;
+inline void (*originalPlayAnimated)(Obj*,Obj*,const void*)=nullptr;
 // Replay creates detached CardViewComponents. Their private views deliberately
 // have no live model/context and GetCardEntityId() is 0. Do not accumulate
 // those timelines in the LIVE frontend combat-facing generation ledger.
@@ -91,6 +96,43 @@ static void StartHook(Obj* player, const void* method) {
     if (originalStart) originalStart(player, method);
 }
 
+// The game calls this only when it has selected the animated command path.
+// Native PlayNullTimeline starts the same command container (respecting
+// WaitForLoad), marks the timeline complete and finishes through stock logic.
+// In contrast, faking CompleteSignal on a failed Start calls native End on
+// subscriptions that were never installed and risks dropping target commands.
+static void PlayAnimatedHook(Obj* animation,Obj* card,const void* method){
+    const char* missing=nullptr;
+    int id=-1;
+    if(animation && card){
+        auto getter=BNM::Class(card).GetMethod("GetCardEntityId",0).cast<int>();
+        auto getFrame=BNM::Class(card).GetMethod("GetFrame",0).cast<Obj*>();
+        if(getter.IsValid() && getFrame.IsValid()){
+            auto error=BNM::TryInvoke([&]{
+                id=Core::Metadata::Bind(getter,card)();
+                // Detached replay has a separate lifecycle. Do not change it.
+                if(id<0 || id==0)return;
+                auto* frame=Core::Metadata::Bind(getFrame,card)();
+                if(!frame || !frame->klass || std::string_view(frame->klass->name)!="CardFrameViewComponent")return;
+                if(!Core::Metadata::Bind(commandAnimParam,animation).Get())missing="null-animation-parameter";
+                else if(!Core::Metadata::Bind(commandState,animation).Get())missing="null-animation-state";
+                else {
+                    auto* animator=Core::Metadata::Bind(frameAnimator,frame).Get();
+                    if(!animator)missing="null-frame-animator";
+                    else if(unityAlive.IsValid() && !Core::Metadata::Bind(unityAlive,static_cast<Obj*>(nullptr))(animator))missing="destroyed-frame-animator";
+                }
+            });
+            if(error.IsValid())missing=nullptr; // Unknown readiness: stock owns it.
+        }
+    }
+    if(missing){
+        LOG_WARN("CustomComponents/CardTimeline/NULL_COMMAND_PATH: card=%d animation=%p reason=%s",id,animation,missing);
+        Core::Metadata::Bind(playNullTimeline,animation)();
+        return;
+    }
+    originalPlayAnimated(animation,card,method);
+}
+
 inline bool Initialize() {
     const auto timeline = BNM::Class("PvZCards.Game", "CardTimelinePlayer");
     timelineCard=timeline.GetField("Card").cast<Obj*>();
@@ -108,10 +150,20 @@ inline bool Initialize() {
         LOG_ERR("CustomComponents/CardTimeline: stock Start passthrough hook unavailable");
         return false;
     }
+    const auto command=BNM::Class("PvZCards.Game","TimelineCommandEffectAnimation");
+    commandAnimParam=command.GetField("AnimParam").cast<Obj*>();
+    commandState=command.GetField("State").cast<Obj*>();
+    frameAnimator=BNM::Class("PvZCards.Game","CardFrameViewComponent").GetField("Animator").cast<Obj*>();
+    unityAlive=BNM::Class("UnityEngine","Object").GetMethod("op_Implicit",1).cast<bool>();
+    playNullTimeline=command.GetMethod("PlayNullTimeline",0).cast<void>();
+    const bool nullCommandReady=commandAnimParam.IsValid() && commandState.IsValid() && frameAnimator.IsValid() && playNullTimeline.IsValid() &&
+        Core::Hooks::Install(command.GetMethod("PlayAnimatedTimeline",1),PlayAnimatedHook,originalPlayAnimated);
+    if(!nullCommandReady)LOG_ERR("CustomComponents/CardTimeline: null command recovery unavailable");
+    else LOG_INFO("CustomComponents/CardTimeline: exact missing-dependency null command recovery active");
     if(MatchRecorder_EnableNativeTimelineEndObserver)
         MatchRecorder_EnableNativeTimelineEndObserver();
     LOG_INFO("CustomComponents/CardTimeline: stock Start passthrough active; replay end observer=%d",
              MatchRecorder_ObserveNativeTimelineEnd?1:0);
-    return true;
+    return nullCommandReady;
 }
 } // namespace CustomComponents::Core::CardTimelineStartCoordinator

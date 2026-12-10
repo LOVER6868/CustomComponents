@@ -4,6 +4,7 @@
 #include <BNM/Method.hpp>
 #include <BNM/Exceptions.hpp>
 #include "engine/EntityAccess.hpp"
+#include "engine/CardStatValues.hpp"
 #include "presentation/StatReconciliation.hpp"
 namespace CustomComponents::Presentation::CardStats {
 using Obj=BNM::IL2CPP::Il2CppObject;
@@ -18,11 +19,12 @@ inline Policy::Values Read(Obj* entity) {
     static auto calculate=BNM::Class("PvZCards.Engine.Utilities","ModifiableIntCalculator").GetMethod("CalculateValue",1).cast<int>();
     auto attackMethod=attack;auto healthField=health;auto damageField=damage;auto costField=cost;
     if(auto* component=Engine::EntityAccess::Component(entity,"Attack");component && attackMethod.IsValid()) result.attack=attackMethod[component]();
+    else result.attack=Engine::CardStatValues::Read(entity,Engine::CardStatValues::Stat::Attack);
     if(auto* component=Engine::EntityAccess::Component(entity,"Health");component && healthField.IsValid() && damageField.IsValid() && calculate.IsValid()) {
         if(auto* value=healthField[component].Get()) {result.maxHealth=calculate(value);result.damage=damageField[component].Get();}
     }
     if(auto* component=Engine::EntityAccess::Component(entity,"SunCost");component && costField.IsValid() && calculate.IsValid())
-        if(auto* value=costField[component].Get()) result.cost=calculate(value);
+        if(auto* value=costField[component].Get()) result.cost=Engine::EntityAccess::Component(entity,"FreeSunCost")?0:std::max(0,calculate(value));
     return result;
 }
 struct FrameMetadata {

@@ -405,6 +405,23 @@ inline bool BuildAttackEffects(Obj* model, Obj* instances, int attackerId, int d
     Obj* fighter=Engine::EntityAccess::Find(model,attackerId);
     Obj* defender=Engine::EntityAccess::Find(model,defenderId);
     const int defenderLane=Lane(model,defenderId);
+    if(Engine::EntityAccess::Component(fighter,"Slowed")){
+        // The normal fighter builder emits exactly UnslowEffect for a slowed
+        // fighter (including zero strength), rather than any damage effects.
+        // Preserve stock queue ownership, ordering and history provenance.
+        const auto creatorType=BNM::Class("PvZCards.Core.Systems.Utilities","FighterDamageEffectCreator");
+        auto service=Engine::Match::Service(instances,creatorType);
+        auto create=creatorType.GetMethod("CreateEffectsForFighterInLane",2).cast<Obj*>();
+        if(!service||!create.IsValid())return false;
+        Obj* generated=nullptr;
+        const auto error=BNM::TryInvoke([&]{generated=create[service->Get()](fighter,defenderLane);});
+        if(error.IsValid()||!generated)return false;
+        Core::ManagedRuntime::Root root(generated);
+        auto* list=reinterpret_cast<ObjList*>(generated);
+        if(!Engine::EntityAccess::Valid(list))return false;
+        for(int i=0;i<list->size;++i)if(auto* effect=list->items->m_Items[i])effects.push_back(effect);
+        return true;
+    }
     Obj* lane=Engine::EntityAccess::Find(model,defenderLane);
     Obj* laneComponent=Engine::EntityAccess::Component(lane,"Lane");
     if(!laneComponent || !defender)return false;

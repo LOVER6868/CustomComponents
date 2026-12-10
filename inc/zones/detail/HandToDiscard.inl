@@ -1,4 +1,5 @@
 #include "diagnostics/DiagnosticLogging.hpp"
+#include "engine/ZoneChanges.hpp"
     // =====================================================================
     // 4. DiscardOutsidePlayTrigger
     // =====================================================================
@@ -216,7 +217,38 @@
         // All ordinary stock play/death discards retain the existing behavior.
         const bool wasInHand =
             model && cardId >= 0 && CardIsInAnyHand(model, cardId);
+        // LimboUtility.PutInLimbo records the previous physical locations
+        // before removing the fighter. Use that stock provenance, not a stale
+        // process-wide last-lane guess, to distinguish play from hand/deck.
+        int priorLane=-1;
+        auto* card=Engine::EntityAccess::Find(model,cardId);
+        auto* limbo=Engine::EntityAccess::Component(card,"InLimbo");
+        static const auto locations=BNM::Class("PvZCards.Engine.Components","InLimbo")
+            .GetField("LastLocationIds").cast<BNM::Structures::Mono::List<int>*>();
+        auto* ids=limbo && locations.IsValid()?Core::Metadata::Bind(locations,limbo).Get():nullptr;
+        const auto inPile=[&] {
+            if(!model || cardId<0 || !effect || !moveToDiscardEffectPileId.IsValid())return false;
+            const int pileId=Core::Metadata::Bind(moveToDiscardEffectPileId,effect).Get();
+            auto* pile=Engine::EntityAccess::Component(Engine::EntityAccess::Find(model,pileId),"DiscardPile");
+            auto* members=pile?Core::Metadata::Bind(discardCardIds,pile).Get():nullptr;
+            if(!Engine::EntityAccess::Valid(members))return false;
+            return std::find(members->items->m_Items,members->items->m_Items+members->size,cardId)!=members->items->m_Items+members->size;
+        };
+        if(!wasInHand && Engine::EntityAccess::Valid(ids) && !inPile()){
+            for(int i=0;i<ids->size;++i){
+                const int id=ids->items->m_Items[i];
+                if(Engine::EntityAccess::Component(Engine::EntityAccess::Find(model,id),"Lane")){
+                    if(priorLane>=0 && priorLane!=id){priorLane=-1;break;}
+                    priorLane=id;
+                }
+            }
+        }
         originalMoveToDiscardProcessEffect(self, effect, method);
+        if(priorLane>=0 && inPile()){
+            Engine::ZoneChanges::RememberFormerLane(model,cardId,priorLane);
+            const bool fired=CustomTriggerSystem::FireInModel("EnteredDiscardPileFromPlayTrigger",effect,model);
+            if(!Core::Performance::aiDepth && fired)LOG_INFO("CustomComponents/DiscardPileEntry: card=%d lane=%d",cardId,priorLane);
+        }
         if (!wasInHand || !effect || !model || cardId < 0)
             return;
         DiscardContext ctx;
