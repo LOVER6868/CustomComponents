@@ -61,7 +61,7 @@ namespace CustomComponents::GrantAbilityPresentation {
             bool active = false;
             if (ability.storage == AbilityStorage::Numeric) {
                 auto* value = ability.numericValue(entity, false);
-                active = value && NumericAbility::calculate(value) > 0;
+                active = value && (ability.numericActive ? ability.numericActive(value) : NumericAbility::calculate(value) > 0);
             } else {
                 auto* component = ability.component(entity, false);
                 active = GrantableAbilityRuntime::Active(component);

@@ -9,7 +9,7 @@ enum class Id : std::int32_t {
     Multishot=24, AttacksOnlyInAdjacentLanes=25, SelfTeleport=26,
     OverhealToHealth=27, DamageBuff=28, NonCombatDamageBuff=29,
     NonCombatTruestrike=30, Burn=31, BuffMultiplier=32,
-    AttackAlsoInLanes=33, AttackOnlyInLanes=34, ExtraDrawPerTurn=35
+    AttackAlsoInLanes=33, AttackOnlyInLanes=34, ExtraDrawPerTurn=35, OutgoingBuffMultiplier=36
 };
 inline constexpr int ToNative(Id id){return static_cast<int>(id);}
 } // namespace CustomComponents::Abilities::CustomAbilityIds

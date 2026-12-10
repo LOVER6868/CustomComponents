@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include "variables/EventCounter.hpp"
+#include "variables/PreResetStats.hpp"
 #include "engine/TriggerDispatch.hpp"
 #include "engine/TriggerEligibility.hpp"
 
@@ -46,6 +47,7 @@ inline void Apply(const Engine::TriggerDispatch::Context& event){
     if(NativeContextModel(context)!=event.model){LOG_ERR("CustomComponents/Variables/BEFORE_TRIGGERS: model mismatch");return;}
     const auto token=Core::ModelRegistry::Identify(event.model,true);
     struct Execution {bool before=executingBeforeTriggers;Execution(){executingBeforeTriggers=true;}~Execution(){executingBeforeTriggers=before;}} execution;
+    PreResetStats::Scope capturedStats(event);
     for(int id:setters){
         Obj* entity=Engine::EntityAccess::Find(event.model,id);const int owner=Source(entity);
         if(event.listenerSource>=0 && event.listenerSource!=owner)continue;
@@ -100,7 +102,7 @@ inline bool Initialize(){
     // sprig-lint: allow names both CopyFrom overloads name their argument context; BNM type selection disambiguates EntityQueryContext
     copyContext=BNM::Class("PvZCards.Engine","EffectContext").GetMethod("CopyFrom",{BNM::Class("PvZCards.Engine","EntityQueryContext").GetCompileTimeClass()}).cast<void>();
     Core::ModelRegistry::retired.Add([](auto token){std::lock_guard<std::mutex> guard(committedLock);std::erase_if(committed,[&](const auto& row){return row.first.first==token;});});
-    return validate.IsValid() && create.IsValid() && selection.IsValid() && runtimeContext.IsValid() && copyContext.IsValid() && Engine::TriggerDispatch::Initialize() &&
+    return validate.IsValid() && create.IsValid() && selection.IsValid() && runtimeContext.IsValid() && copyContext.IsValid() && PreResetStats::Initialize() && Engine::TriggerDispatch::Initialize() &&
         Engine::TriggerDispatch::before.Add(Begin) && Engine::TriggerDispatch::after.Add(End) && Engine::TriggerEligibility::rules.Add(AllowQueued);
 }
 }

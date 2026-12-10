@@ -2,6 +2,7 @@
 
 #include <bloom/bloom.h>
 #include "../CustomComponents.hpp"
+#include "effects/HeraldAssociationRepair.hpp"
 
 namespace CustomComponents::Startup {
     // ----------------------------------------------------------------------------
@@ -23,12 +24,17 @@ namespace CustomComponents::Startup {
 
         CustomComponents::Diagnostics::HistoryTrace::enabled=BLOOM_CONFIG_BOOL("CustomHistory", "Trace", false);
         CustomComponents::Core::Performance::enabled=BLOOM_CONFIG_BOOL("Performance", "Enabled", false);
+        if(!CustomComponents::Engine::AiPerformance::InitializeDeepPass(
+                BLOOM_CONFIG_INT("AI", "DeepCandidateLimit", 6)))
+            LOG_WARN("CustomComponents/AI: deep candidate limit hook unavailable");
         if(!CustomComponents::Engine::AiPerformance::Initialize())
             LOG_WARN("CustomComponents/Performance: AI candidate timing unavailable");
         if(!CustomComponents::Engine::EntityAccess::Initialize()) {
             LOG_ERR("CustomComponents: shared entity metadata initialization failed");
             return;
         }
+        if(!CustomComponents::Effects::HeraldAssociationRepair::Initialize())
+            LOG_ERR("CustomComponents: herald association repair unavailable");
         const int startupCutoff = ReadStartupCutoff();
         LOG_INFO("CustomComponents/STARTUP_DIAG: BEGIN cutoff=%d (-1 means full startup)", startupCutoff);
         // The cutoff stops the *entire* remainder of initialization in original order.
@@ -264,6 +270,7 @@ namespace CustomComponents::Startup {
             LOG_ERR("CustomComponents: selected ability initialization failed");return;
         }
         if(!CustomComponents::Effects::CreateDeckSubset::Initialize()) {LOG_ERR("CustomComponents: subset deck creation initialization failed");return;}
+        if(!CustomComponents::Presentation::BlockMeter::Initialize())LOG_ERR("CustomComponents: signed block-meter presentation hook unavailable");
         if(!CustomComponents::Presentation::SuperpowerDeck::Initialize()) {LOG_ERR("CustomComponents: superpower deck presentation initialization failed");return;}
         if(!CustomComponents::Zones::CreateSuperpowerSubset::Initialize()) {LOG_ERR("CustomComponents: superpower subset creation initialization failed");return;}
         if(!CustomComponents::Zones::PreDiscard::Initialize()){LOG_ERR("CustomComponents: pre-discard initialization failed");return;}

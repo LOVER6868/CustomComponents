@@ -220,7 +220,13 @@ static void PlaceSourceHook(void* self, Obj* card, Obj* effect, const void* meth
     Obj* model=utility && mf.IsValid()?mf[utility].Get():nullptr;
     if(model && Engine::EntityAccess::Find(model,Id(card))==card){
         BindProducedCard(card,effect,model);
-        Effects::CreationHerald::Apply(model,card,effect);
+        static const auto placer=BNM::Class("PvZCards.Core.Systems.Utilities","CreatedCardPlacer");
+        static const auto instancesField=placer.GetField("<InstanceManager>k__BackingField").cast<Obj*>();
+        static const auto effectsField=placer.GetField("<EffectCollection>k__BackingField").cast<Obj*>();
+        auto* object=static_cast<Obj*>(self);
+        Effects::CreationHerald::Apply(model,card,effect,
+            instancesField.IsValid()?Core::Metadata::Bind(instancesField,object).Get():nullptr,
+            effectsField.IsValid()?Core::Metadata::Bind(effectsField,object).Get():nullptr);
     }
     if (ShouldLog()) CC_SELECTION_DIAG("CustomComponents/Pick3/CREATION_TRACE: boundary=PLACE_SOURCE effect=%p entity=%p entityId=%d note=placed-creation-source", effect, card, Id(card));
 }

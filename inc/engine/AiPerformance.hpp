@@ -2,6 +2,9 @@
 #include <atomic>
 #include <optional>
 #include <BNM/Class.hpp>
+#include <BNM/BasicMonoStructures.hpp>
+#include <BNM/Exceptions.hpp>
+#include "core/MetadataBinding.hpp"
 #include <BNM/Method.hpp>
 #include <BNM/Field.hpp>
 #include "core/HookRegistry.hpp"
@@ -59,6 +62,59 @@ inline void Update(Obj* executor, const void* method) {
     Core::Performance::AiScope ai;
     Core::Performance::Scope timing(Core::Performance::Area::AiScorerPoll,"scorer-poll-all");
     originalUpdate(executor, method);
+}
+
+inline int deepCandidateLimit=0;
+inline BNM::Field<Obj*> rankedActions;
+inline BNM::Class endTurnDescriptor;
+inline void (*originalRankedActions)(Obj*,Obj*,const void*)=nullptr;
+
+static void LimitRankedActions(Obj* executor,Obj* descriptor,const void* method) {
+    originalRankedActions(executor,descriptor,method);
+    if(!descriptor || deepCandidateLimit==0)return;
+    Obj* actions=Core::Metadata::Bind(rankedActions,descriptor).Get();
+    auto* list=reinterpret_cast<BNM::Structures::Mono::List<Obj*>*>(actions);
+    if(!list || !list->items || list->size<=deepCandidateLimit ||
+       static_cast<std::size_t>(list->size)>list->items->capacity)return;
+
+    // Stock builds this scratch list from the shallow scores. The full
+    // candidate list remains on the base descriptor and owns their lifetime.
+    const int total=list->size;
+    int pass=-1;
+    for(int index=0;index<total;++index){
+        Obj* action=list->items->m_Items[index];
+        if(action && BNM::IsA(action,endTurnDescriptor)){pass=index;break;}
+    }
+    static auto set=BNM::Class(actions).GetMethod("set_Item",2).cast<void>();
+    static auto remove=BNM::Class(actions).GetMethod("RemoveRange",2).cast<void>();
+    if(!remove.IsValid() || (pass>=deepCandidateLimit && !set.IsValid()))return;
+    const bool reservePass=pass>=deepCandidateLimit;
+    Obj* last=list->items->m_Items[deepCandidateLimit-1];
+    auto failure=BNM::TryInvoke([&]{
+        if(reservePass)Core::Metadata::Bind(set,actions)(deepCandidateLimit-1,list->items->m_Items[pass]);
+        Core::Metadata::Bind(remove,actions)(deepCandidateLimit,total-deepCandidateLimit);
+    });
+    if(failure.IsValid()){
+        if(reservePass && list->size==total)
+            BNM::TryInvoke([&]{Core::Metadata::Bind(set,actions)(deepCandidateLimit-1,last);});
+        LOG_WARN("CustomComponents/AI/DEEP_PASS: candidate list update failed");
+        return;
+    }
+    if(Core::Performance::enabled)
+        LOG_INFO("CustomComponents/AI/DEEP_PASS: ranked=%d retained=%d endTurnKept=%d reservedSlot=%d",
+            total,list->size,int(pass>=0),int(reservePass));
+}
+
+inline bool InitializeDeepPass(int limit) {
+    deepCandidateLimit=limit>0?std::max(2,limit):0;
+    if(!deepCandidateLimit)return true;
+    const char* aiNamespace="PvZCards.Core.AI.AiActions";
+    rankedActions=BNM::Class(aiNamespace,"AiScoreActionsAndStoreBestInContextDescriptor")
+        .GetField("ActionsToSimulate").cast<Obj*>();
+    endTurnDescriptor=BNM::Class(aiNamespace,"AiEndTurnActionDescriptor");
+    return rankedActions.IsValid() && endTurnDescriptor.IsValid() &&
+        Core::Hooks::Install(BNM::Class(aiNamespace,"AiTwoPhaseSimulateAndScoreActionExecutor")
+            .GetMethod("FillDescriptorWithActionsSortedByFirstPassScore",1),LimitRankedActions,originalRankedActions);
 }
 
 inline bool Initialize() {

@@ -3,6 +3,7 @@
   "$data": {
     "GrantableAbilityType": "Charge",
     "Duration": "Permanent",
-    "AbilityValue": 40
+    "AbilityValue": 40,
+    "ModifyOperation": "Add"
   }
 }

@@ -18,7 +18,8 @@
         if (!listObject) return snapshot;
         auto* list = reinterpret_cast<BNM::Structures::Mono::List<Obj*>*>(listObject);
         snapshot.count = list->GetSize();
-        if (snapshot.count < 0 || snapshot.count > 4096 || !list->items)
+        if (snapshot.count < 0 || snapshot.count > 4096 || !list->items ||
+            static_cast<std::size_t>(snapshot.count) > list->items->capacity)
             return snapshot;
         Obj** entries = list->GetData();
         if (!entries) return snapshot;
@@ -66,17 +67,6 @@
             normal.count, front.count, lifecycleTargetAnimation,
             static_cast<int>(normal.containsTarget), static_cast<int>(front.containsTarget),
             started, cancelled);
-    }
-
-    static void CheckForCompletionHook(void* self, const void* method) {
-        if (self != lifecycleTargetAnimation) {
-            originalCheckForCompletion(self, method);
-            return;
-        }
-        CUSTOMCOMPONENTS_ZTAP_TRACE("CustomComponents/ZoneTriggeredAbilityPresentation/LIFECYCLE: CheckForCompletion ENTER animation=%p", self);
-        originalCheckForCompletion(self, method);
-        CUSTOMCOMPONENTS_ZTAP_TRACE("CustomComponents/ZoneTriggeredAbilityPresentation/LIFECYCLE: CheckForCompletion EXIT animation=%p", self);
-        LogQueueLifecycle(lifecycleTargetQueue, "AFTER completion check", true);
     }
 
     // These are stock-initiated calls only. Never invoke animation methods from
@@ -197,7 +187,7 @@
         if constexpr(Diagnostics::kSelectionTrace) ::CustomComponents::Presentation::Pick3VisualQueueGate::ObserveStockYield(self, result);
         // lifecycleTargetQueue is an observed animation owner, NOT proof of
         // the globally active game/presentation queue.
-        if (self == lifecycleTargetQueue && lifecycleTargetAnimation) {
+        if (Diagnostics::kSelectionTrace && self == lifecycleTargetQueue && lifecycleTargetAnimation) {
             static void* lastQueue = nullptr;
             static int lastResult = -1;
             if (lastQueue != self || lastResult != static_cast<int>(result)) {

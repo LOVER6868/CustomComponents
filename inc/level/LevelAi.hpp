@@ -19,6 +19,7 @@ inline void Expand(Obj* facade,int player,Obj* raw){
     if(!clone.IsValid() || !add.IsValid())return;
     const int count=list->size;
     int added=0;
+    std::optional<int> available;
     // The same card can have several legal destinations in the stock play
     // list. Quotes depend on the card and model, so resolve them once here.
     struct CardOptions {Obj* instances=nullptr;std::vector<int> entries;};
@@ -34,9 +35,11 @@ inline void Expand(Obj* facade,int player,Obj* raw){
             if(!definition)continue;
             options->second.instances=Engine::Match::Instances(card);
             if(!options->second.instances)continue;
+            if(!available)available=Available(model,player);
+            const auto inputs=ReadQuoteInputs(card,*available);
             for(int entry=0;entry<int(definition->entries.size());++entry){
                 Core::Performance::Scope quoteCost(Core::Performance::Area::LevelQuote,"ai-QuoteFor",cardId,entry);
-                const auto quote=QuoteFor(model,card,entry,*definition);
+                const auto quote=QuoteFromInputs(definition->entries[entry],inputs);
                 if(quote.valid && quote.affordable)options->second.entries.push_back(entry);
             }
         }

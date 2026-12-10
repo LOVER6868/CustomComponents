@@ -15,6 +15,7 @@ inline std::string Capture(Obj* card,const AbilityAdapter& adapter){
     if(adapter.storage==AbilityStorage::Numeric){
         void* value=adapter.numericValue(card,false);if(!value)return "null";
         state.Add("value",NumericAbility::calculate(value));
+        if(adapter.numericActive)state.Add("active",adapter.numericActive(value));
         auto modifiers=NumericAbility::modifiersField;
         Obj* list=static_cast<Obj*>(modifiers[value].Get());
         auto count=list?BNM::Class(list).GetMethod("get_Count",0).cast<int>():BNM::Method<int>{};

@@ -45,3 +45,5 @@ A card can have an innate component, or another effect can grant that ability fo
 - [withering-hand-until-end-of-turn.json](withering-hand-until-end-of-turn.json)
 
 Also see [removal variants](removal/README.md).
+
+Charge values in these examples are raw meter units: Charge 1 = 10, Charge -1 = -10. Use explicit `ModifyOperation` for numeric grants.

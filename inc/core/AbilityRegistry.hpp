@@ -21,6 +21,8 @@ namespace CustomComponents {
         int specialAbilityType{NoSpecialAbilityType};
         // Optional storage component name when a public marker uses a tracker.
         const char* storageComponent{};
+        // Some numeric abilities (Charge) remain active at zero or below.
+        bool (*numericActive)(void* value){};
     };
 
     using AbilityAdapter = AbilityDescriptor;

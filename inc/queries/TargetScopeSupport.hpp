@@ -9,6 +9,8 @@
 #include <string>
 
 #include "core/EnumSerializationSupport.hpp"
+#include "engine/CardStatValues.hpp"
+#include <limits>
 #include "log.h"
 
 namespace CustomComponents::Systems::TargetScopeSupport {
@@ -17,7 +19,7 @@ namespace CustomComponents::Systems::TargetScopeSupport {
     template<typename T>
     using MonoList = BNM::Structures::Mono::List<T>;
 
-    enum class SortValue : int {ListPosition=3,LaneIndex=4};
+    enum class SortValue : int {ListPosition=3,LaneIndex=4,SunCost=5};
     inline constexpr int ToNative(SortValue value){return static_cast<int>(value);}
     inline constexpr int ListPositionSortValue = ToNative(SortValue::ListPosition);
     // Sort fighters by the combat-order index of their current lane.
@@ -174,12 +176,17 @@ namespace CustomComponents::Systems::TargetScopeSupport {
             return 0;
 
         if (static_cast<SortValue>(sortValue) != SortValue::ListPosition &&
-            static_cast<SortValue>(sortValue) != SortValue::LaneIndex)
+            static_cast<SortValue>(sortValue) != SortValue::LaneIndex &&
+            static_cast<SortValue>(sortValue) != SortValue::SunCost)
             return originalCalculateSortedValue(
                 self, targetEntityId, sortValue, method
             );
 
         Obj* model = scoperEntityModel[static_cast<Obj*>(self)].Get();
+        if (static_cast<SortValue>(sortValue) == SortValue::SunCost) {
+            auto cost = Engine::CardStatValues::Read(Engine::EntityAccess::Find(model, targetEntityId), Engine::CardStatValues::Stat::Cost);
+            return cost.value_or(0);
+        }
         if (static_cast<SortValue>(sortValue) == SortValue::LaneIndex) {
             const int laneIndex = FindBoardLaneIndex(model, targetEntityId);
             if (laneIndex < 0) {
@@ -287,7 +294,9 @@ namespace CustomComponents::Systems::TargetScopeSupport {
             !CustomComponents::EnumSerializationSupport::Register(
                 sortValueType, "ListPosition", ListPositionSortValue) ||
             !CustomComponents::EnumSerializationSupport::Register(
-                sortValueType, "LaneIndex", LaneIndexSortValue)) {
+                sortValueType, "LaneIndex", LaneIndexSortValue) ||
+            !CustomComponents::EnumSerializationSupport::Register(
+                sortValueType, "SunCost", ToNative(SortValue::SunCost))) {
             LOG_ERR("CustomComponents/TargetScope: ListPosition enum registration failed");
             return false;
         }

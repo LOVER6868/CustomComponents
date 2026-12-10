@@ -53,7 +53,13 @@ struct StatComparisonQuery:Obj{
                     if(errors.fetch_add(1)<32)LOG_INFO("CustomComponents/StatComparison/NO_TRIGGER_TARGET: candidate=%d target=%d",Engine::Match::Id(candidate),target);
                     return false;
                 }
-            } else if(OtherQuery){
+            } else if(binding=="Self"){
+                auto field=BNM::Class("PvZCards.Engine","EntityQueryContext").GetField("SelfId").cast<int>();
+                Obj* model=Variables::ContextModel(context);
+                other=model && context && field.IsValid()?Engine::EntityAccess::Find(model,field[context].Get()):nullptr;
+                if(!other)return false;
+            } else if(!binding.empty())return false;
+            else if(OtherQuery){
                 Variables::QueryScope scope({Variables::ContextModel(context),
                     Variables::ContextId(context,"get_SourceId"),
                     Variables::ContextId(context,"get_TargetId"),

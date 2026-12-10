@@ -15,6 +15,7 @@
 #include "queries/LaneQueries.hpp"
 #include "log.h"
 #include "variables/Storage.hpp"
+#include "cost/CostAudit.hpp"
 
 namespace CustomComponents::CostModifierLifetime {
 using Obj=BNM::IL2CPP::Il2CppObject;
@@ -30,8 +31,8 @@ struct DurationMatcher : Obj {
     BNM_CustomField(Duration,BNM::Defaults::Get<int>(),"Duration");
     void Construct(){Core::NativeConstruction::Base(this);}
     bool Matches(Obj* modifier){
-        static auto field=BNM::Class("PvZCards.Engine.Components.Data","IntModifier").GetField("Duration").cast<int>();
-        return modifier && field.IsValid() && field[modifier].Get()==Duration;
+        static const auto field=BNM::Class("PvZCards.Engine.Components.Data","IntModifier").GetField("Duration").cast<int>();
+        return modifier && field.IsValid() && Core::Metadata::Bind(field,modifier).Get()==Duration;
     }
     BNM_CustomMethod(Construct,false,BNM::Defaults::Get<void>(),".ctor");
     BNM_CustomMethod(Matches,false,BNM::Defaults::Get<bool>(),"Matches",
@@ -70,18 +71,6 @@ inline void Clear(Obj* card,int duration){
             remove[amount](modifier,instances);
     }
 }
-inline void ClearOnAllCards(Obj* model,int duration){
-    Core::Performance::Scope timing(Core::Performance::Area::Maintenance,"cost-expiry-scan");
-    auto api=Engine::EntityAccess::Api();
-    ObjList* entities=model && api.entities.IsValid()?api.entities[model].Get():nullptr;
-    if(!Engine::EntityAccess::Valid(entities))return;
-    // Enumerate all card entities, not only cards currently on the board:
-    // cost modifiers may have been applied to cards in hands and decks.
-    for(int i=0;i<entities->size;++i){
-        Obj* card=entities->items->m_Items[i];
-        if(Engine::EntityAccess::Component(card,"Card"))Clear(card,duration);
-    }
-}
 inline bool HasModifier(Obj* card,const char* componentName,BNM::Field<Obj*> amountField,int duration){
     Obj* component=Engine::EntityAccess::Component(card,componentName);
     if(!component)return false;
@@ -102,7 +91,7 @@ inline bool HasModifier(Obj* card,const char* componentName,BNM::Field<Obj*> amo
 // Use the game's typed modifier-removal APIs for the new phase boundaries;
 // never remove the complete stack or an unrelated source's modifier.
 inline void ExpireNativeBuffs(Obj* model,int duration){
-    if(!model || duration<2 || !Engine::EffectDurations::Timed(duration))return;
+    if(!model || !Engine::EffectDurations::Timed(duration))return;
     auto api=Engine::EntityAccess::Api();
     ObjList* entities=api.entities.IsValid()?api.entities[model].Get():nullptr;
     if(!Engine::EntityAccess::Valid(entities))return;
@@ -122,7 +111,9 @@ inline void ExpireNativeBuffs(Obj* model,int duration){
     for(int i=0,count=entities->size;i<count;++i){
         Obj* card=entities->items->m_Items[i];
         if(!Engine::EntityAccess::Component(card,"Card"))continue;
-        for(std::size_t stat=0;stat<removers.size();++stat){
+        // Stock already expires Attack/Health at EndOfTurn. SunCost needs
+        // its own typed remover, including recalculation and history.
+        for(std::size_t stat=duration==Engine::EffectDurations::EndOfTurn?2:0;stat<removers.size();++stat){
             if(!HasModifier(card,components[stat],amountFields[stat],duration))continue;
 
             // Most plays have no expiring modifier. Resolve services and
@@ -153,14 +144,10 @@ inline void ExpireNativeBuffs(Obj* model,int duration){
 }
 inline void OnExpiryBoundary(Obj* model,int duration){
     if(!model || !Engine::EffectDurations::Timed(duration))return;
-    if(duration==1){
-        ClearOnAllCards(model,1);Variables::ExpireTimed(model,1);
-    }else{
-        // NextFighter and all future custom phase boundaries also expire
-        // ordinary Attack/Health/SunCost IntModifiers via stock removers.
-        ExpireNativeBuffs(model,duration);
-        Variables::ExpireTimed(model,duration);
-    }
+    // Never erase timed SunCost modifiers before the stock remover sees them.
+    // Recalculate surviving clipped discounts and emit native expiry records.
+    ExpireNativeBuffs(model,duration);
+    Variables::ExpireTimed(model,duration);
     // The play-to-lane hook below retains the original new-fighter guard for
     // cases where that boundary precedes stock NextFighterAbilityRemovalSystem.
 }
@@ -202,13 +189,13 @@ inline void OnPlayFighter(Obj* self,Obj* effect,const void* method){
     if(card && !alreadyOnBoard && Queries::LaneTopology::LaneEntity(model,card))
     {
         Core::Performance::Scope expiry(Core::Performance::Area::FighterExpiry,"next-fighter-expiry");
-        ClearOnAllCards(model,2);
         ExpireNativeBuffs(model,2);
         Variables::ExpireTimed(model,2);
     }
 }
 inline bool Initialize(){
     using namespace CustomComponents::Core;
+    CostAudit::Initialize();
     return Hooks::Install(BNM::Class("PvZCards.Core.Systems","ResetSunCostOnPlaySystem").GetMethod("ProcessEffect",1),NoResetOnPlay,originalResetOnPlay) &&
         Hooks::Install(BNM::Class("PvZCards.Core.Systems","ReturnToHandFromPlaySystem").GetMethod("ProcessEffect",1),OnBounce,originalBounce) &&
         Hooks::Install(BNM::Class("PvZCards.Core.Systems","DiscardFromPlaySystem").GetMethod("ProcessEffect",1),OnDiscard,originalDiscard) &&

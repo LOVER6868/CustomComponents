@@ -5,6 +5,8 @@ The short guides in `docs/` explain how to use the module. These pages are for t
 | Area | Read |
 | --- | --- |
 | Ability grants, removal and trigger events | [Abilities and triggers](abilities.md) |
+| Signed Charge and raw meter units | [Charge](charge-signed-numeric.md) |
+| Bounce-trigger stat capture | [Bounce trigger capture](bounce-trigger-capture.md) |
 | Exact queries, comparisons and target selection | [Queries](queries.md) |
 | Variable storage, expression and continuous-rule limits | [Variable details](variable-details.md) |
 | Base/current stats and tags/subtypes | [Card stats and metadata](card-stats.md) |
@@ -24,3 +26,5 @@ The [new-component checklist](new-component-checklist.md) covers the source-side
 Actual, complete insertion shapes live under [examples](../../examples/README.md).
 
 For stock redirectors used by custom cards and environments, see [Damage redirection](damage-redirection.md).
+
+For creation Herald forward references, see [Herald association repair](herald-association-repair.md).

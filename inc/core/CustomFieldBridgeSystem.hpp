@@ -62,6 +62,7 @@ namespace CustomComponents::Systems::CustomFieldBridgeSystem {
     inline std::unordered_map<BNM::IL2CPP::Il2CppClass*,std::size_t> schemaIndices;
     inline bool initialized = false;
     inline Core::Observers<Obj*,Obj*> afterProperties;
+    inline Core::Observers<Obj*,Obj*,Obj*> afterNativeProperties;
     inline Core::Observers<Obj*,Obj*> beforeProperties;
     inline Core::Observers<Obj*,Obj*> afterDeserialize;
     inline bool ResolveSchemas();
@@ -259,6 +260,7 @@ namespace CustomComponents::Systems::CustomFieldBridgeSystem {
             delegatedSetObjectProperties(self, instance, properties, method);
         else
             originalSetObjectProperties(self, instance, properties, method);
+        afterNativeProperties.Notify(static_cast<Obj*>(self),instance,properties);
         afterProperties.Notify(instance,properties);
     }
 

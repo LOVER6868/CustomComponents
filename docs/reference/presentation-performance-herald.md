@@ -1,0 +1,11 @@
+# Presentation and performance follow-up
+
+Baseline: CustomComponents_Full_Consolidated.zip. No Charge, lane combat or Deep Pea card data changes. The release config disables timing capture and preserves the default six deep AI candidates. Query method and stat field metadata is cached with independent bound receivers. Existing continuous recipients reuse their pre-check factors within a single stock check (the native check queues rather than executes effects); newly selected targets are evaluated. Do not cache across effects or models.
+
+Level AI expansion reads the available resource once per play-list expansion and each eligible card’s stat modifiers once before testing its modes. Quotes still use the stock play list, keep every legal mode, and leave final validation live. The snapshot is confined to the current expansion. Device timing is needed to determine how much this path contributes to opponent-turn stalls.
+
+Cost animation: CardView is a managed interface; native CardViewComponent and BoardAbilityView are accepted explicitly, and only missing/incompatible mapped views use native completion. Idle reconciliation recognizes missing Attack on valid zero-strength fighters, clamps costs and respects FreeSunCost. The history cursor safety gate stays in place.
+
+Creation herald: resolve/inject the native HeraldSystem via the producing CreatedCardPlacer's InstanceManager, verifying the model and EffectCollection match before queueing. Logs CREATE_QUEUE or SERVICE_UNAVAILABLE on real gameplay. This repairs the explicit-binding-only lookup; native device testing must confirm child effect execution and variable snapshot inheritance.
+
+Toolip migration: replace its DiscardFromPlayTrigger with EnteredDiscardPileFromPlayTrigger. The latter is a general marker event, fired after a successful native MoveToDiscardPileEffect, only when the stock InLimbo.LastLocationIds proves a unique previous lane. Retain the actual pile-membership filter and exclude the former lane via the secondary filter; no redundant LastLane component requirement. The original destruction trigger remains unchanged. The separately supplied card JSON is required. Test death, bounce, hand/deck discards, two simultaneous deaths, blocked/full lane and AI copies. No live-device behavior or performance improvement is claimed as measured.

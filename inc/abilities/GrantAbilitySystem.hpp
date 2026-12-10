@@ -1,7 +1,9 @@
 #include "engine/EffectDurations.hpp"
+#include "engine/GrantPreparation.hpp"
 #include "effects/RemoveGrantAbilityEffectDescriptor.hpp"
 #include "abilities/WitheringSystem.hpp"
 #include "core/HookRegistry.hpp"
+#include "core/MetadataBinding.hpp"
 #pragma once
 #include "abilities/GrantHistory.hpp"
 #include "diagnostics/DiagnosticLogging.hpp"
@@ -34,18 +36,18 @@ namespace CustomComponents::GrantAbility {
     inline BNM::Method<void> removedRecordSetTargetId, removedRecordSetAbilityType;
 
     static void GrantHookImpl(void* self, void* effect, const void* method) {
-        auto* adapter = effect ? AbilityRegistry::Find(grantType[effect].Get()) : nullptr;
+        auto* adapter = effect ? AbilityRegistry::Find(Core::Metadata::Bind(grantType,effect).Get()) : nullptr;
         if (!adapter) { originalGrant(self, effect, method); return; }
-        auto* model = grantModel[self].Get();
-        auto* target = model ? entityById[model](targetId[effect].Get()) : nullptr;
-        const int duration = grantDuration[effect].Get();
+        auto* model = Core::Metadata::Bind(grantModel,self).Get();
+        auto* target = model ? Core::Metadata::Bind(entityById,model)(Core::Metadata::Bind(targetId,effect).Get()) : nullptr;
+        const int duration = Core::Metadata::Bind(grantDuration,effect).Get();
         if (!Engine::EffectDurations::Known(duration)) {
             LOG_ERR("CustomComponents/GrantAbility: unsupported duration %d", duration); return;
         }
         const auto historyBefore=Abilities::GrantHistory::Capture(static_cast<BNM::IL2CPP::Il2CppObject*>(target),*adapter);
         bool applied = false;
-        const int source = sourceId[effect].Get();
-        const int value = abilityValue[effect]();
+        const int source = Core::Metadata::Bind(sourceId,effect).Get();
+        const int value = Core::Metadata::Bind(abilityValue,effect)();
         const auto operation = GrantAbilitySerialization::Get(
             GrantAbilitySerialization::effects, effect);
         if (target) {
@@ -72,16 +74,22 @@ namespace CustomComponents::GrantAbility {
             LOG_ERR("CustomComponents/GrantAbility: failed to apply %s", adapter->name); return;
         }
         Abilities::GrantHistory::Changed(static_cast<BNM::IL2CPP::Il2CppObject*>(target),*adapter,historyBefore,source,duration,int(operation));
+        if(adapter->id==Abilities::ChargeValues::Id && !Core::Performance::aiDepth){
+            auto* amount=adapter->numericValue(target,false);
+            LOG_INFO("CustomComponents/Charge/GRANT: target=%d source=%d duration=%d operation=%d requested=%d total=%d active=%d",
+                Core::Metadata::Bind(targetId,effect).Get(),source,duration,int(operation),value,
+                amount?NumericAbility::calculate(amount):0,int(Abilities::ChargeValues::Active(amount)));
+        }
         // Stock GrantAbilitySystem also publishes an AbilityGrantedRecord into History.
         // Our custom path bypasses stock ProcessEffect, so recreate that record here.  The
         // Game-side AbilityGrantedRecordProcessor is what normally drives grant visuals.
-        auto* history = grantHistory[self].Get();
+        auto* history = Core::Metadata::Bind(grantHistory,self).Get();
         if (history && abilityGrantedRecordType && historyAddRecord.IsValid()) {
-            auto* record = historyAddRecord[history](abilityGrantedRecordType);
+            auto* record = Core::Metadata::Bind(historyAddRecord,history)(abilityGrantedRecordType);
             if (record) {
-                if (recordSetDefaults.IsValid()) recordSetDefaults[record](effect);
-                if (recordSetAbilityType.IsValid()) recordSetAbilityType[record](adapter->id);
-                if (recordSetAbilityValue.IsValid()) recordSetAbilityValue[record](adapter->storage==AbilityStorage::Marker?0:abilityValue[effect]());
+                if (recordSetDefaults.IsValid()) Core::Metadata::Bind(recordSetDefaults,record)(effect);
+                if (recordSetAbilityType.IsValid()) Core::Metadata::Bind(recordSetAbilityType,record)(adapter->id);
+                if (recordSetAbilityValue.IsValid()) Core::Metadata::Bind(recordSetAbilityValue,record)(adapter->storage==AbilityStorage::Marker?0:value);
             }
             else {
                 LOG_ERR("CustomComponents/GrantAbility/History: History.AddRecord(AbilityGrantedRecord) returned null");
@@ -93,9 +101,12 @@ namespace CustomComponents::GrantAbility {
         }
 
         if constexpr (CustomComponents::Diagnostics::kVerbose) CC_DIAG("CustomComponents/GrantAbility: %s value=%d duration=%d source=%d target=%d",
-            adapter->name, abilityValue[effect](), duration, sourceId[effect].Get(), targetId[effect].Get());
+            adapter->name, Core::Metadata::Bind(abilityValue,effect)(), duration, Core::Metadata::Bind(sourceId,effect).Get(), Core::Metadata::Bind(targetId,effect).Get());
     }
     static void GrantHook(void* self, void* effect, const void* method) {
+        if (Engine::GrantPreparation::prepare && !Engine::GrantPreparation::prepare(
+                static_cast<Engine::GrantPreparation::Obj*>(Core::Metadata::Bind(grantModel,self).Get()),
+                static_cast<Engine::GrantPreparation::Obj*>(effect))) return;
         Systems::ZoneTriggeredAbilityPresentationSystem::AuditOwnedEffect(2, self,
             static_cast<Systems::ZoneTriggeredAbilityPresentationSystem::Obj*>(effect),
             [&] { Abilities::RandomKeyword::Grant(self,effect,[&]{GrantHookImpl(self,effect,method);}); });
@@ -106,21 +117,21 @@ namespace CustomComponents::GrantAbility {
     // dispatches it. Custom NumericAbility removal bypasses that path, so reproduce the
     // same record shape here. This is the removal-side counterpart to AbilityGrantedRecord.
     inline void PublishAbilityRemoved(void* remover, void* entity, int abilityType) {
-        auto* history = remover && removerHistory.IsValid() ? removerHistory[remover].Get() : nullptr;
+        auto* history = remover && removerHistory.IsValid() ? Core::Metadata::Bind(removerHistory,remover).Get() : nullptr;
         if (!history || !entity || !abilityRemovedRecordType || !historyAddRecord.IsValid() ||
             !entityId.IsValid() || !removedRecordSetTargetId.IsValid() || !removedRecordSetAbilityType.IsValid()) {
             LOG_ERR("CustomComponents/GrantAbility/RemoveHistory: unavailable remover=%p history=%p entity=%p recordType=%p",
                 remover, history, entity, abilityRemovedRecordType);
             return;
         }
-        auto* record = historyAddRecord[history](abilityRemovedRecordType);
+        auto* record = Core::Metadata::Bind(historyAddRecord,history)(abilityRemovedRecordType);
         if (!record) {
             LOG_ERR("CustomComponents/GrantAbility/RemoveHistory: History.AddRecord(AbilityRemovedRecord) returned null");
             return;
         }
-        const int id = entityId[entity]();
-        removedRecordSetTargetId[record](1, id);       // RecordKey::TargetId
-        removedRecordSetAbilityType[record](22, abilityType); // RecordKey::GrantableAbilityType
+        const int id = Core::Metadata::Bind(entityId,entity)();
+        Core::Metadata::Bind(removedRecordSetTargetId,record)(1, id);       // RecordKey::TargetId
+        Core::Metadata::Bind(removedRecordSetAbilityType,record)(22, abilityType); // RecordKey::GrantableAbilityType
     }
 
     inline bool RemoveCustomAbility(void* remover, void* entity, const AbilityAdapter& adapter,
@@ -136,10 +147,13 @@ namespace CustomComponents::GrantAbility {
         bool after = false;
         if (adapter.storage == AbilityStorage::Numeric) {
             auto* value = adapter.numericValue(entity, false);
-            before = value && NumericAbility::calculate(value) > 0;
+            before = value && (adapter.numericActive ? adapter.numericActive(value) : NumericAbility::calculate(value) > 0);
             NumericAbility::Remove(entity, value, adapter.id, duration, source, expiry);
             value = adapter.numericValue(entity, false);
-            after = value && NumericAbility::calculate(value) > 0;
+            after = value && (adapter.numericActive ? adapter.numericActive(value) : NumericAbility::calculate(value) > 0);
+            if(adapter.id==Abilities::ChargeValues::Id && !Core::Performance::aiDepth && before && historyBefore!=Abilities::GrantHistory::Capture(static_cast<BNM::IL2CPP::Il2CppObject*>(entity),adapter))
+                LOG_INFO("CustomComponents/Charge/REMOVE: target=%d source=%d duration=%d expiry=%d total=%d active=%d",
+                    Core::Metadata::Bind(entityId,entity)(),source,duration,int(expiry),value?NumericAbility::calculate(value):0,int(after));
         } else {
             auto* component = adapter.component(entity, false);
             before = adapter.storage==AbilityStorage::Marker ? Abilities::MarkerGrants::Active(static_cast<BNM::IL2CPP::Il2CppObject*>(component)) : GrantableAbilityRuntime::Active(component);
@@ -171,13 +185,13 @@ namespace CustomComponents::GrantAbility {
     }
 
     static void RemoveHookImpl(void* self, void* effect, const void* method) {
-        auto* adapter = effect ? AbilityRegistry::Find(removeType[effect].Get()) : nullptr;
+        auto* adapter = effect ? AbilityRegistry::Find(Core::Metadata::Bind(removeType,effect).Get()) : nullptr;
         if (!adapter) { originalRemove(self, effect, method); return; }
-        auto* model = removeModel[self].Get();
-        auto* target = model ? entityById[model](targetId[effect].Get()) : nullptr;
-        auto* remover = removeRemover.IsValid() ? removeRemover[self].Get() : nullptr;
+        auto* model = Core::Metadata::Bind(removeModel,self).Get();
+        auto* target = model ? Core::Metadata::Bind(entityById,model)(Core::Metadata::Bind(targetId,effect).Get()) : nullptr;
+        auto* remover = removeRemover.IsValid() ? Core::Metadata::Bind(removeRemover,self).Get() : nullptr;
         if (target) RemoveCustomAbility(remover, target, *adapter,
-            removeDuration[effect].Get(), sourceId[effect].Get());
+            Core::Metadata::Bind(removeDuration,effect).Get(), Core::Metadata::Bind(sourceId,effect).Get());
     }
 
     inline void RemoveCompletely(void* self,void* effect) {

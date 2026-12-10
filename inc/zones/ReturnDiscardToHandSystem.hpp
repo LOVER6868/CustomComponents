@@ -17,6 +17,10 @@
 #include <vector>
 
 #include "effects/RemoveFromDiscardPileEffectDescriptor.hpp"
+#include "effects/ReturnToCardPoolEffectDescriptors.hpp"
+#include "engine/CardPoolAccess.hpp"
+#include "engine/BoardPlacement.hpp"
+#include "engine/SimulationChanges.hpp"
 #include "effects/ReturnFromDiscardPileEffectDescriptor.hpp"
 #include "zones/MoveCardInDeckSystem.hpp"
 #include "core/CustomComponentRegistry.hpp"
@@ -146,6 +150,8 @@ namespace CustomComponents::Systems::ReturnFromDiscardPileSystem {
         return component && ContainsId(handCardIds[component].Get(), cardId);
     }
 
+    #include "zones/detail/ReturnToCardPool.inl"
+
     static Obj* DescriptorToEffectHook(
         void* self,
         Obj* instances,
@@ -154,6 +160,9 @@ namespace CustomComponents::Systems::ReturnFromDiscardPileSystem {
     ) {
         auto* descriptor = static_cast<Obj*>(self);
         const std::string typeName = TypeName(descriptor);
+
+        if(typeName=="ReturnFromHandToDeckEffectDescriptor")return Components::ReturnToCardPool::Runtime(instances,Components::ReturnToCardPool::Hand);
+        if(typeName=="MoveCardToSuperpowerEffectDescriptor")return Components::ReturnToCardPool::Runtime(instances,Components::ReturnToCardPool::Superpower);
 
         // Reuse this hook owner for deck reordering; never hook stock ToEffect twice.
         if (typeName == "MoveCardInDeckEffectDescriptor") {
@@ -201,6 +210,10 @@ namespace CustomComponents::Systems::ReturnFromDiscardPileSystem {
         if (MoveCardInDeckSystem::IsCarrier(route)) {
             Obj* model = systemModel[static_cast<Obj*>(self)].Get();
             MoveCardInDeckSystem::ProcessEffect(model, effect, route);
+            return;
+        }
+        if((route>=0 && route<=2) || route==Components::ReturnToCardPool::Hand || route==Components::ReturnToCardPool::Superpower){
+            if(!TransferToPool(static_cast<Obj*>(self),effect,route))CC_DIAG("CustomComponents/PoolTransfer: rejected route=%d",route);
             return;
         }
         const bool isHandReturn =
@@ -436,7 +449,9 @@ namespace CustomComponents::Systems::ReturnFromDiscardPileSystem {
     inline bool RegisterType() {
         const char* names[] = {
             "ReturnFromDiscardPileEffectDescriptor",
-            "RemoveFromDiscardPileEffectDescriptor"
+            "RemoveFromDiscardPileEffectDescriptor",
+            "ReturnFromHandToDeckEffectDescriptor",
+            "MoveCardToSuperpowerEffectDescriptor"
         };
 
         for (const char* name : names) {
@@ -599,7 +614,7 @@ namespace CustomComponents::Systems::ReturnFromDiscardPileSystem {
     }
 
     inline bool Initialize() {
-        return RegisterType() && InstallHooks();
+        return RegisterType() && Components::ReturnToCardPool::Initialize() && InstallHooks();
     }
 
 } // namespace CustomComponents::Systems::ReturnFromDiscardPileSystem

@@ -56,12 +56,32 @@ inline int BaseCost(Obj* card) {
     if(Engine::EntityAccess::Component(card,"FreeSunCost") || (selected && selected->InHandSelection && selected->WasFree))return 0;
     Obj* value=Stats::Value(card,"SunCost","SunCostValue");return value?std::max(0,Stats::WithoutLevel(value)):-1;
 }
+struct QuoteInputs {
+    int baseCost, available, unmodifiedCost;
+    std::optional<int> attack, health;
+};
+inline QuoteInputs ReadQuoteInputs(Obj* card,int available) {
+    auto stat=[card](const char* component,const char* field)->std::optional<int>{
+        if(auto* value=Stats::Value(card,component,field))return Stats::WithoutLevel(value);
+        return std::nullopt;
+    };
+    const auto cost=stat("SunCost","SunCostValue");
+    const auto* level=reinterpret_cast<Application*>(Engine::EntityAccess::Component(card,"LevelApplication"));
+    const bool free=Engine::EntityAccess::Component(card,"FreeSunCost") || (level && level->InHandSelection && level->WasFree);
+    return {free?0:cost?std::max(0,*cost):-1,available,cost.value_or(0),
+        stat("Attack","AttackValue"),stat("Health","MaxHealth")};
+}
+inline Quote QuoteFromInputs(const Entry& entry,const QuoteInputs& inputs) {
+    auto quote=Calculate(entry,inputs.baseCost,inputs.available);
+    auto fits=[](std::int64_t value){return value>=std::numeric_limits<int>::min() && value<=std::numeric_limits<int>::max();};
+    if(!fits(std::int64_t(quote.total)-inputs.unmodifiedCost) ||
+        (inputs.attack && !fits(std::int64_t(*inputs.attack)+quote.attack)) ||
+        (inputs.health && !fits(std::int64_t(*inputs.health)+quote.health)))quote.valid=false;
+    return quote;
+}
 inline Quote QuoteFor(Obj* model,Obj* card,int entry,const Definition& definition) {
     if(entry<0 || entry>=int(definition.entries.size()))return {};
-    auto quote=Calculate(definition.entries[entry],BaseCost(card),Available(model,Engine::BoardPlacement::Owner(card)));
-    const auto delta=std::int64_t(quote.total)-Stats::WithoutLevel(Stats::Value(card,"SunCost","SunCostValue"));if(delta<std::numeric_limits<int>::min() || delta>std::numeric_limits<int>::max())quote.valid=false;
-    for(auto item:{std::tuple{"Attack","AttackValue",quote.attack},std::tuple{"Health","MaxHealth",quote.health}})if(Obj* value=Stats::Value(card,std::get<0>(item),std::get<1>(item))){auto total=std::int64_t(Stats::WithoutLevel(value))+std::get<2>(item);if(total<std::numeric_limits<int>::min() || total>std::numeric_limits<int>::max())quote.valid=false;}
-    return quote;
+    return QuoteFromInputs(definition.entries[entry],ReadQuoteInputs(card,Available(model,Engine::BoardPlacement::Owner(card))));
 }
 inline Quote QuoteFor(Obj* model,Obj* card,int entry) {
     const auto definition=DefinitionFor(card);

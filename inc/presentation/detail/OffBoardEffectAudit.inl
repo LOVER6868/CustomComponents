@@ -163,7 +163,7 @@
             // The stock buff hook belongs to DiscardedSystem; grant and
             // remove-grant hooks belong to GrantAbility. Those owners call
             // AuditOwnedEffect directly; never compete with their hooks.
-            const bool ownedElsewhere = i == 0 || i == 2 || i == 3;
+            const bool ownedElsewhere = i == 0 || i == 1 || i == 2 || i == 3; // Cost handler belongs to ContinuousMultipliers.
             if (ownedElsewhere) {
                 CUSTOMCOMPONENTS_ZTAP_TRACE("CustomComponents/ZoneTriggeredAbilityPresentation/OFFBOARD_AUDIT: %s shared-owner (no duplicate native hook)", systems[i]);
             }
